@@ -1,0 +1,556 @@
+---
+title: An R Markdown document converted from "C:/Users/natau/Downloads/PCA_rmd.ipynb"
+output: html_document
+---
+
+# Aprendizaje no supervisado: Heart Disease (UCI)
+**Métodos Estadísticos y Matemáticos para la Ciencia de Datos – Módulo II**
+
+**Objetivo.** Aplicar técnicas de aprendizaje no supervisado a la base *Heart Disease* (1025 pacientes, 13 variables clínicas)
+
+**Contenido**
+1. Carga, revisión de calidad de datos y diccionario
+2. Análisis exploratorio (EDA)
+3. Imputación de faltantes y escalamiento
+4. Idoneidad para PCA (correlaciones, KMO, Bartlett)
+5. Componentes principales (variables numéricas) + variables mixtas con dummies
+6. Clustering: tendencia, K-means, jerárquico, DBSCAN, mezclas gaussianas, Gower + PAM
+7. Reducción de dimensión no lineal: t-SNE y UMAP
+8. Comparación de métodos y conclusiones
+
+```{r}
+# Instalación de paquetes: solo instala los que falten
+# options(repos = c(CRAN = "https://cloud.r-project.org"))
+# paquetes <- c("tidyverse", "recipes", "GGally", "corrr", "ggcorrplot", "psych",
+#               "FactoMineR", "factoextra", "cluster", "dbscan", "mclust",
+#               "Rtsne", "uwot", "scatterplot3d")
+# faltan <- paquetes[!sapply(paquetes, requireNamespace, quietly = TRUE)]
+# if (length(faltan) > 0) install.packages(faltan, quiet = TRUE)
+
+# # Tamaño de las gráficas en Colab
+# options(repr.plot.width = 9, repr.plot.height = 6)
+```
+
+## 1. Carga y revisión de calidad de datos
+
+```{r}
+###   COMPONENTES PRINCIPALES PARA HEART DISEASE
+
+#Limpiamos el entorno
+rm(list = ls(all.names = TRUE))
+gc()
+
+# Nos aseguramos de cargar las librerías necesarias para que no fallen las funciones de abajo
+if (!requireNamespace("recipes", quietly = TRUE)) install.packages("recipes")
+if (!requireNamespace("GGally", quietly = TRUE)) install.packages("GGally")
+if (!requireNamespace("corrr", quietly = TRUE)) install.packages("corrr")
+if (!requireNamespace("ggcorrplot", quietly = TRUE)) install.packages("ggcorrplot")
+if (!requireNamespace("psych", quietly = TRUE)) install.packages("psych")
+
+#Librerias
+library(tidyverse)
+library(recipes)
+library(GGally)
+library(corrr)
+library(ggcorrplot)
+library(psych)
+
+#Ruta
+heart<-read.csv("C:/Users/natau/Downloads/heart - heart.csv")
+
+#Analisis exploratorio express
+
+# Tipo de dato de cada columna
+sapply(heart, class)
+dim(heart)         #Tiene 14 variables y 1025 observaciones
+
+#La base Heart Disease (UCI, 1988) reúne datos clínicos de pacientes que se sometieron a estudios por sospecha de enfermedad cardíaca.
+#Cada fila es un paciente y las columnas son sus características médicas.
+
+# ============================================================
+# DICCIONARIO DE VARIABLES - heart.csv (Heart Disease, UCI 1988)
+# ============================================================
+# age      : Edad del paciente (años)                          [numérica]
+# sex      : Sexo (1 = hombre, 0 = mujer)                      [binaria]
+# cp*       : Tipo de dolor torácico (4 categorías)             [categórica]
+# trestbps : Presión arterial en reposo (mm Hg)                [numérica]
+# chol     : Colesterol sérico (mg/dl)                         [numérica]
+# fbs      : Glucemia en ayunas > 120 mg/dl (1 = sí, 0 = no)   [binaria]
+# restecg  : ECG en reposo (0 = normal, 1 = anomalía ST-T,
+#            2 = hipertrofia ventricular izquierda)            [categórica]
+# thalach  : Frecuencia cardíaca máxima alcanzada (lpm)        [numérica]
+# exang    : Angina inducida por ejercicio (1 = sí, 0 = no)    [binaria]
+# oldpeak  : Depresión del segmento ST por ejercicio vs reposo [numérica]
+# slope    : Pendiente del segmento ST en ejercicio máximo     [categórica ordinal]
+# ca       : Núm. de vasos principales (0-3) coloreados por
+#            fluoroscopía                                      [numérica discreta]
+# thal     : Prueba de talio (0 = normal, 1 = defecto fijo,
+#            2 = defecto reversible)                           [categórica]
+# target   : Presencia de cardiopatía (1 = sí, 0 = no)         [binaria, clasificación]
+# ============================================================
+
+# Pre-pre procesamiento
+# 1. Valores faltantes explícitos (NA), por columna y en total
+colSums(is.na(heart))
+sum(is.na(heart)) #No hay faltantes explicitos
+
+# 2. Faltantes escondidos como texto: "?", "" o " "
+# (si alguna columna salió como character en str(), es sospechosa)
+sapply(heart, function(x) sum(x %in% c("?", "", " ")))  #No hay faltantes marcados comopp ?, "" o " "
+
+# 3. Duplicados
+sum(duplicated(heart))              # cuántas filas están repetidas
+heart[duplicated(heart), ]          # verlas
+
+nrow(heart)                  # ¿1025?
+sum(!duplicated(heart))      # filas únicas
+
+#Notemos que target es la variable objetivo y dado que en esta parte queremos hacer el pre procesamiento de
+# la informacion resumiendo las variabes con PCA entonces trabajaremos con el resto de las variables
+
+X <- heart[, names(heart) != "target"] #Variables explicativas
+y <- heart$target                      # Variable obajetivo(presencia o no de la enfermedad)
+```
+
+**Nota sobre duplicados.** El conteo de arriba muestra que la base tiene muchísimas filas repetidas (pacientes idénticos en las 14 columnas). Esto casi no cambia PCA, pero en el clustering sí importa: filas idénticas forman grupos diminutos artificiales (DBSCAN, mezclas gaussianas) e inflan o distorsionan la silueta. En las pruebas de este cuaderno, con las 1025 filas DBSCAN y GMM generan varios grupos pequeños de pacientes repetidos; con filas únicas (302) desaparecen.
+
+Por defecto se **conservan** las 1025 filas (como en el análisis previo). Para cambiar presionar el interruptor a `TRUE` para repetir todo el cuaderno solo con filas únicas y comparar resultados.
+
+```{r}
+QUITAR_DUPLICADOS <- FALSE      # <- cambia a TRUE para trabajar solo con filas únicas
+
+if (QUITAR_DUPLICADOS) heart <- dplyr::distinct(heart)
+cat("Filas que se usarán en el análisis:", nrow(heart), "\n")
+```
+
+## 2. Análisis exploratorio (EDA)
+Se recodifican las variables categóricas con etiquetas legibles. En esta base, `ca = 4` y `thal = 0` son códigos de dato faltante, así que se convierten a `NA`.
+
+```{r}
+heart_clean <- heart %>%                                   #
+  mutate(
+    ca   = na_if(ca, 4),                           #4 = faltante
+    thal = na_if(thal, 0),                         #0 = faltante
+    sex     = factor(sex,     levels = 0:1, labels = c("Mujer", "Hombre")),
+    cp      = factor(cp,      levels = 0:3, labels = c("Angina típica", "Angina atípica", "No anginoso", "Asintomático")),
+    fbs     = factor(fbs,     levels = 0:1, labels = c("No", "Sí")),
+    restecg = factor(restecg, levels = 0:2, labels = c("Normal", "Anomalía ST-T", "Hipertrofia VI")),
+    exang   = factor(exang,   levels = 0:1, labels = c("No", "Sí")),
+    slope   = factor(slope,   levels = 0:2, labels = c("Ascendente", "Plana", "Descendente")),
+    ca      = factor(ca,      levels = 0:3),
+    thal    = factor(thal,    levels = 1:3, labels = c("Defecto fijo", "Normal", "Defecto reversible")),
+    target  = factor(target,  levels = 0:1, labels = c("Sano", "Enfermo"))
+  )
+
+colSums(is.na(heart_clean))
+
+vars_num <- heart_clean %>% select(where(is.numeric)) %>% names()   #age, trestbps, chol, thalach, oldpeak
+vars_cat <- heart_clean %>% select(where(is.factor), -target) %>% names()
+
+heart_clean %>% glimpse()
+```
+
+Distribuciones univariadas, comparación contra `target` y estructura de correlación de las variables numéricas (correlación de Spearman, determinante de la matriz y KMO).
+
+```{r}
+###Histogramas
+
+heart_clean |> select(all_of(vars_num)) |>
+  pivot_longer(everything(), names_to = "Variable", values_to = "Score") |>
+  ggplot(aes(x = Score)) +
+  geom_histogram(aes(y = after_stat(density)), bins = 20,
+                 colour = "white", fill = "darkmagenta") +
+  facet_wrap(~Variable, ncol = 3, scales = "free") +
+  theme_minimal()
+
+###Box-plot
+
+heart_clean |> select(all_of(vars_num)) |>
+  pivot_longer(everything(), names_to = "Variable", values_to = "Score") |>
+  ggplot(aes(y = Score)) +
+  geom_boxplot(fill = "darkred", colour = "grey30") +
+  facet_wrap(~Variable, ncol = 3, scales = "free") +
+  theme_minimal()
+
+###Densidad
+
+heart_clean |> select(all_of(vars_num)) |>
+  pivot_longer(everything(), names_to = "Variable", values_to = "Score") |>
+  ggplot(aes(x = Score)) +
+  geom_density(fill = "darkred", alpha = .6) +
+  facet_wrap(~Variable, ncol = 3, scales = "free") +
+  theme_minimal()
+
+###Comparación por la variable respuesta (numéricas)
+
+df_long <- heart_clean %>%
+  select(all_of(vars_num), target) %>%
+  pivot_longer(-target, names_to = "predictores", values_to = "values")
+
+theme_set(theme_light())
+
+df_long %>%
+  ggplot(aes(x = target, y = values, fill = target)) +
+  geom_boxplot() +
+  facet_wrap(~predictores, scales = "free", ncol = 3) +
+  scale_fill_manual(values = c("#2E86AB", "#CC0033")) +
+  theme(legend.position = "none") +
+  labs(title = "Comparación vía box-plot", x = NULL)
+
+df_long |>
+  ggplot(aes(values, fill = target)) +
+  geom_histogram(color = "white", bins = 20) +
+  facet_wrap(~predictores, scales = "free", ncol = 3) +
+  scale_fill_manual(values = c("#2E86AB", "#CC0033")) +
+  labs(title = "Comparación vía histograma", fill = NULL)
+
+df_long |>
+  ggplot(aes(values, fill = target)) +
+  geom_density(alpha = .5, color = NA) +
+  facet_wrap(~predictores, scales = "free", ncol = 3) +
+  scale_fill_manual(values = c("#2E86AB", "#CC0033")) +
+  labs(title = "Comparación a través de densidad", fill = NULL)
+
+###Comparación por la variable respuesta (categóricas)
+
+heart_clean %>%
+  select(all_of(vars_cat), target) %>%
+  mutate(across(all_of(vars_cat), as.character)) %>%
+  pivot_longer(-target, names_to = "variable", values_to = "categoria") %>%
+  ggplot(aes(x = categoria, fill = target)) +
+  geom_bar(position = "fill") +
+  facet_wrap(~variable, scales = "free_x", ncol = 3) +
+  scale_fill_manual(values = c("#2E86AB", "#CC0033")) +
+  scale_y_continuous(labels = scales::percent) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1)) +
+  labs(title = "Proporción de enfermos por categoría", x = NULL, y = NULL, fill = NULL)
+
+###Pares
+
+ggpairs(heart_clean, columns = vars_num, mapping = aes(color = target, alpha = .5))
+
+### Correlación (numéricas)
+
+heart_corr <- heart_clean %>%
+  select(all_of(vars_num)) %>%
+  correlate(method = "spearman")
+
+heart_corr
+
+cor_heart <- cor(heart_clean[, vars_num], method = "spearman")
+
+ggcorrplot(corr = cor_heart,
+           type = "lower",
+           show.diag = TRUE,
+           lab = TRUE,
+           lab_size = 3)
+
+det(cor_heart)
+KMO(cor_heart)
+```
+
+## 3. Imputación de faltantes y escalamiento
+Los faltantes (`ca` y `thal`) se imputan con **k vecinos más cercanos** (k = 5).
+
+```{r}
+# Función para imputación de datos faltantes
+heart_recipe <- recipe( ~ ., data = heart_clean)
+  imputed_heart<- heart_recipe |>
+  step_impute_knn(all_predictors(), neighbors = 5)|>
+  recipes::prep()
+```
+
+```{r}
+heart2<- imputed_heart |>
+  bake(new_data = NULL)
+```
+
+**Escalamiento.** PCA y K-means se basan en varianzas y distancias, así que las variables deben estar en la misma escala (ver teoría: una variable con varianza mayor domina la primera componente). Se aplica `log(1 + x)` a `chol` y `oldpeak` (sesgo a la derecha) y luego z-score a todas las numéricas. La comparativa muestra el efecto de cada opción.
+
+```{r}
+# ==============================================================================
+# ESCALAMIENTO (Log a chol y oldpeak + Z-score a todas las numéricas)
+# ==============================================================================
+rec <- recipe(~ ., data = heart2) %>%
+  update_role(target, new_role = "id") %>%
+  step_log(chol, oldpeak, base = exp(1), offset = 1) %>%
+  step_normalize(all_numeric_predictors()) %>%
+  prep()
+
+heart3 <- bake(rec, new_data = NULL)
+
+
+# --------------- Comparativa --------------------
+
+z_puro <- recipe(~ ., data = heart2 %>% select(all_of(vars_num))) %>%
+  step_normalize(all_numeric_predictors()) %>%
+  prep() %>%
+  bake(new_data = NULL)
+
+minmax <- recipe(~ ., data = heart2 %>% select(all_of(vars_num))) %>%
+  step_range(all_numeric_predictors(), min = 0, max = 1) %>%
+  prep() %>%
+  bake(new_data = NULL)
+
+comp <- bind_rows(
+  heart2 %>% select(all_of(vars_num)) %>% mutate(tipo = "1. Original"),
+  z_puro %>% mutate(tipo = "2. Z-score"),
+  heart3 %>% select(all_of(vars_num)) %>% mutate(tipo = "3. Log + Z-score"),
+  minmax %>% mutate(tipo = "4. Min-Max")
+) %>%
+  pivot_longer(-tipo, names_to = "variable", values_to = "valor")
+
+ggplot(comp, aes(x = valor, fill = tipo)) +
+  geom_histogram(aes(y = after_stat(density)), bins = 20, colour = "white") +
+  facet_grid(tipo ~ variable, scales = "free") +
+  scale_fill_manual(values = c("#6C757D", "#0A537D", "darkmagenta", "#E7B800")) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+
+# ----------- RE-GRAFICADO UNIVARIADO SOBRE heart3 -------------
+
+
+### Histogramas
+heart3 |> select(all_of(vars_num)) |>
+  pivot_longer(everything(), names_to = "Variable", values_to = "Score") |>
+  ggplot(aes(x = Score)) +
+  geom_histogram(aes(y = after_stat(density)), bins = 20,
+                 colour = "white", fill = "darkmagenta") +
+  facet_wrap(~Variable, ncol = 3, scales = "free") +
+  theme_minimal()
+
+### Box-plot (sin scales = "free" para ver que ya comparten la misma escala)
+heart3 |> select(all_of(vars_num)) |>
+  pivot_longer(everything(), names_to = "Variable", values_to = "Score") |>
+  ggplot(aes(y = Score)) +
+  geom_boxplot(fill = "darkred", colour = "grey30") +
+  facet_wrap(~Variable, ncol = 3) +
+  theme_minimal()
+
+### Densidad
+heart3 |> select(all_of(vars_num)) |>
+  pivot_longer(everything(), names_to = "Variable", values_to = "Score") |>
+  ggplot(aes(x = Score)) +
+  geom_density(fill = "darkred", alpha = .6) +
+  facet_wrap(~Variable, ncol = 3, scales = "free") +
+  theme_minimal()
+```
+
+## 4. ¿Tiene sentido hacer PCA? (prueba de esfericidad de Bartlett)
+H0: la matriz de correlación es la identidad (variables no correlacionadas). Si se rechaza, existe estructura de asociación que PCA puede resumir. Junto con el KMO calculado en el EDA, esto justifica la reducción de dimensión.
+
+```{r}
+# DF sin target
+x <- heart2[,names(heart)!="target"]
+dim(x)
+x
+```
+
+```{r}
+cortest.bartlett(cor_heart, n=nrow(heart_clean))
+```
+
+```{r}
+heart3 |> glimpse()
+```
+
+## 5. Análisis de Componentes Principales (PCA)
+
+### 5.1 PCA con las variables numéricas
+Se trabaja con la matriz de correlación (datos estandarizados). Las componentes son combinaciones lineales no correlacionadas, ordenadas por la varianza que explican. **No se usa `target`.**
+
+```{r}
+library(factoextra)
+
+set.seed(2026)
+pca_num <- prcomp(heart3[, vars_num], center = TRUE, scale. = TRUE)
+summary(pca_num)
+
+eig_num <- get_eigenvalue(pca_num)   # eigenvalores, % varianza y % acumulado
+eig_num
+```
+
+**¿Cuántas componentes retener?** Tres criterios habituales: (i) *scree plot* (codo), (ii) criterio de Kaiser (eigenvalor > 1, válido para la matriz de correlación) y (iii) varianza acumulada (≥ 70 %).
+
+```{r}
+fviz_eig(pca_num, addlabels = TRUE, ncp = length(vars_num),
+         barfill = "#B53389", barcolor = "#B53389") +
+  labs(title = "Scree plot: % de varianza explicada", x = "Componente", y = "% de varianza")
+
+fviz_eig(pca_num, choice = "eigenvalue", addlabels = TRUE, ncp = length(vars_num),
+         barfill = "#F25E52", barcolor = "#F25E52") +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "darkblue") +
+  labs(title = "Eigenvalores (línea punteada: criterio de Kaiser)", x = "Componente", y = "Eigenvalor")
+
+ev  <- eig_num$eigenvalue
+cum <- eig_num$cumulative.variance.percent
+q_kaiser <- sum(ev > 1)
+q_70     <- which(cum >= 70)[1]
+
+# Número de componentes que se usarán de aquí en adelante (mínimo 2 para poder graficar)
+q <- max(2, q_70)
+
+cat("Kaiser (eigenvalor > 1):", q_kaiser, "componente(s)\n")
+cat("Varianza acumulada >= 70%:", q_70, "componente(s)\n")
+cat("Se retienen q =", q, "componentes, que explican", round(cum[q], 1), "% de la varianza\n")
+```
+
+### 5.2 Interpretación de las componentes: cargas y contribuciones
+
+```{r}
+round(pca_num$rotation, 3)   # cargas (vectores propios)
+
+carga_df <- as.data.frame(pca_num$rotation) |>
+  tibble::rownames_to_column("variable") |>
+  pivot_longer(-variable, names_to = "PC", values_to = "carga")
+
+carga_df |>
+  filter(PC %in% paste0("PC", 1:min(3, length(vars_num)))) |>
+  ggplot(aes(x = carga, y = variable, fill = carga > 0)) +
+  geom_col(show.legend = FALSE) +
+  facet_wrap(~PC, nrow = 1) +
+  scale_fill_manual(values = c("#b6dfe2", "#0A537D")) +
+  labs(title = "Cargas de las primeras componentes", x = "Carga", y = NULL) +
+  theme_minimal()
+
+fviz_contrib(pca_num, choice = "var", axes = 1, fill = "#0A537D", color = "#0A537D")
+fviz_contrib(pca_num, choice = "var", axes = 2, fill = "#0A537D", color = "#0A537D")
+
+fviz_pca_var(pca_num, col.var = "contrib",
+             gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"),
+             repel = TRUE, title = "Círculo de correlaciones (PC1 vs PC2)")
+```
+
+**Verificación con `recipes`** (misma forma de trabajo del script del profesor): `step_pca()` debe reproducir los mismos porcentajes de varianza.
+
+```{r}
+pca_rec <- recipe(~ ., data = heart3) |>
+  update_role(target, new_role = "id") |>
+  step_pca(all_numeric_predictors(), id = "pca") |>
+  prep()
+
+tidy(pca_rec, id = "pca", type = "variance") |>
+  filter(terms %in% c("percent variance", "cumulative percent variance")) |>
+  pivot_wider(id_cols = component, names_from = terms, values_from = value)
+```
+
+### 5.3 Puntajes (scores), biplot y relación con `target`
+
+```{r}
+colores_target <- c(Sano = "#2E86AB", Enfermo = "#CC0033")
+
+scores <- as.data.frame(pca_num$x)
+scores$target <- heart3$target
+
+lab_pc1 <- paste0("PC1 (", round(eig_num$variance.percent[1], 1), "%)")
+lab_pc2 <- paste0("PC2 (", round(eig_num$variance.percent[2], 1), "%)")
+VE2 <- paste0("Varianza explicada por 2 componentes: ", round(cum[2], 1), "%")
+
+# Puntajes sin colorear y coloreados por target (solo como interpretación a posteriori)
+ggplot(scores, aes(PC1, PC2)) +
+  geom_point(colour = "#B53389", alpha = .6, size = 2) +
+  labs(x = lab_pc1, y = lab_pc2, title = "Heart: componentes principales", subtitle = VE2) +
+  theme_minimal()
+
+ggplot(scores, aes(PC1, PC2, color = target)) +
+  geom_point(alpha = .6, size = 2) +
+  stat_ellipse(level = .95) +
+  scale_color_manual(values = colores_target) +
+  labs(x = lab_pc1, y = lab_pc2, color = NULL,
+       title = "Heart: componentes principales por diagnóstico", subtitle = VE2) +
+  theme_minimal()
+
+fviz_pca_biplot(pca_num, geom.ind = "point", pointsize = 1.8, alpha.ind = .6,
+                col.ind = heart3$target, palette = unname(colores_target),
+                addEllipses = TRUE, ellipse.level = 0.95,
+                col.var = "black", repel = TRUE, legend.title = "Diagnóstico",
+                title = "Biplot")
+```
+
+```{r}
+# ¿Las componentes se relacionan con el diagnóstico? (prueba de Wilcoxon por componente)
+scores |>
+  select(starts_with("PC"), target) |>
+  pivot_longer(-target, names_to = "PC", values_to = "valor") |>
+  ggplot(aes(target, valor, fill = target)) +
+  geom_boxplot(show.legend = FALSE) +
+  facet_wrap(~PC, scales = "free_y", nrow = 1) +
+  scale_fill_manual(values = colores_target) +
+  labs(x = NULL, y = "Puntaje", title = "Puntajes por componente según diagnóstico") +
+  theme_minimal()
+
+p_wilcox <- sapply(paste0("PC", 1:length(vars_num)),
+                   function(pc) wilcox.test(scores[[pc]] ~ scores$target)$p.value)
+round(p_wilcox, 4)
+```
+
+```{r}
+# Vista 3D estática (primeras 3 componentes)
+library(scatterplot3d)
+scatterplot3d(scores$PC1, scores$PC2, scores$PC3,
+              color = adjustcolor(colores_target[as.character(scores$target)], .6),
+              pch = 16, xlab = "PC1", ylab = "PC2", zlab = "PC3",
+              main = "Heart: primeras 3 componentes")
+legend("topright", legend = names(colores_target), col = colores_target, pch = 16, bty = "n")
+```
+
+### 5.4 Propiedades según la teoría
+* Las componentes **preservan distancias**: con todas las componentes la distancia entre pacientes es idéntica a la original; con solo `q` se aproxima.
+* PCA también sirve para **detectar atípicos**: la distancia de Mahalanobis en el espacio de componentes (T² de Hotelling) se compara con una χ² de `q` grados de libertad.
+
+```{r}
+d_orig <- dist(heart3[, vars_num])
+d_pcq  <- dist(scores[, paste0("PC", 1:q)])
+cat("Correlación entre distancias originales y distancias con q =", q, "componentes:",
+    round(cor(as.numeric(d_orig), as.numeric(d_pcq)), 4), "\n")
+
+# Atípicos multivariados en el espacio de las q componentes
+t2 <- rowSums(sweep(as.matrix(scores[, paste0("PC", 1:q)])^2, 2, pca_num$sdev[1:q]^2, "/"))
+umbral <- qchisq(0.975, df = q)
+scores$atipico <- t2 > umbral
+cat("Pacientes marcados como atípicos (T2 >", round(umbral, 2), "):", sum(scores$atipico), "\n")
+
+ggplot(scores, aes(PC1, PC2, color = atipico)) +
+  geom_point(alpha = .7, size = 2) +
+  scale_color_manual(values = c("grey60", "red")) +
+  labs(x = lab_pc1, y = lab_pc2, color = "Atípico", title = "Atípicos multivariados en el plano PC1-PC2") +
+  theme_minimal()
+```
+
+### 5.5 PCA incluyendo las variables categóricas (dummies)
+La teoría señala que con variables nominales u ordinales una opción es construir dummies, a costa de **aumentar la dimensión** y, por tanto, de explicar menos varianza con pocas componentes. Aquí se construye la matriz con las 13 variables (numéricas escaladas + dummies estandarizadas) para compararla con el PCA numérico. Esta matriz `X_all` se usa también para t-SNE y UMAP.
+
+```{r}
+X_all <- recipe(target ~ ., data = heart3) |>
+  step_dummy(all_nominal_predictors()) |>
+  step_zv(all_predictors()) |>
+  step_normalize(all_predictors()) |>
+  prep() |>
+  bake(new_data = NULL) |>
+  select(-target)
+
+cat("Dimensión de X_all:", nrow(X_all), "x", ncol(X_all), "\n")
+
+pca_all <- prcomp(X_all, center = TRUE, scale. = TRUE)
+eig_all <- get_eigenvalue(pca_all)
+head(eig_all, 8)
+
+fviz_eig(pca_all, addlabels = TRUE, ncp = 10, barfill = "#0A537D", barcolor = "#0A537D") +
+  labs(title = "Scree plot con variables mixtas (dummies)", x = "Componente", y = "% de varianza")
+
+cat("Componentes para llegar a >= 70% de varianza -> solo numéricas:", which(cum >= 70)[1],
+    "| con dummies:", which(eig_all$cumulative.variance.percent >= 70)[1], "\n")
+
+as.data.frame(pca_all$x[, 1:2]) |>
+  mutate(target = heart3$target) |>
+  ggplot(aes(PC1, PC2, color = target)) +
+  geom_point(alpha = .6, size = 2) +
+  scale_color_manual(values = colores_target) +
+  labs(title = "PCA con variables mixtas: PC1 vs PC2", color = NULL) +
+  theme_minimal()
+
+fviz_pca_var(pca_all, col.var = "contrib", select.var = list(contrib = 12),
+             gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"), repel = TRUE,
+             title = "Variables con mayor contribución (PC1 vs PC2)")
+```
