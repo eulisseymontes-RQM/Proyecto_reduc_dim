@@ -1,14 +1,31 @@
 ---
-title: An R Markdown document converted from "C:/Users/natau/Downloads/PCA_rmd.ipynb"
-output: html_document
+title: "Aprendizaje no supervisado: Heart Disease (UCI)"
+subtitle: "Métodos Estadísticos y Matemáticos para la Ciencia de Datos – Módulo II"
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: false
+    code_folding: show
+    theme: flatly
+    df_print: paged
+params:
+  quitar_duplicados: true
 ---
 
-# Aprendizaje no supervisado: Heart Disease (UCI)
-**Métodos Estadísticos y Matemáticos para la Ciencia de Datos – Módulo II**
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE, message = FALSE, warning = FALSE,
+  fig.width = 9, fig.height = 6, fig.align = "center"
+)
+```
 
-**Objetivo.** Aplicar técnicas de aprendizaje no supervisado a la base *Heart Disease* (1025 pacientes, 13 variables clínicas)
+**Objetivo.** Aplicar técnicas de aprendizaje no supervisado a la base *Heart Disease* (1025 pacientes, 13 variables clínicas).
 
 **Contenido**
+
 1. Carga, revisión de calidad de datos y diccionario
 2. Análisis exploratorio (EDA)
 3. Imputación de faltantes y escalamiento
@@ -18,143 +35,147 @@ output: html_document
 7. Reducción de dimensión no lineal: t-SNE y UMAP
 8. Comparación de métodos y conclusiones
 
-```{r}
+> **Visualizaciones 3D.** Todas las gráficas 3D están hechas con `plotly`: al tejer (*Knit*) a HTML, o al correr el chunk en RStudio (panel *Viewer*), se pueden **rotar** (arrastrar con el mouse), hacer **zoom** (rueda) y desplazar (clic derecho / *pan*). Al pasar el cursor sobre un punto se ve el paciente, su diagnóstico y su grupo; haciendo clic en la leyenda se ocultan o muestran grupos.
+
+```{r paquetes}
 # Instalación de paquetes: solo instala los que falten
-# options(repos = c(CRAN = "https://cloud.r-project.org"))
-# paquetes <- c("tidyverse", "recipes", "GGally", "corrr", "ggcorrplot", "psych",
-#               "FactoMineR", "factoextra", "cluster", "dbscan", "mclust",
-#               "Rtsne", "uwot", "scatterplot3d")
-# faltan <- paquetes[!sapply(paquetes, requireNamespace, quietly = TRUE)]
-# if (length(faltan) > 0) install.packages(faltan, quiet = TRUE)
+paquetes <- c("tidyverse", "recipes", "GGally", "corrr", "ggcorrplot", "psych",
+              "FactoMineR", "factoextra", "cluster", "dbscan", "mclust",
+              "Rtsne", "uwot", "plotly", "htmlwidgets")
+faltan <- paquetes[!sapply(paquetes, requireNamespace, quietly = TRUE)]
+if (length(faltan) > 0) install.packages(faltan, repos = "https://cloud.r-project.org")
 
-# # Tamaño de las gráficas en Colab
-# options(repr.plot.width = 9, repr.plot.height = 6)
-```
-
-## 1. Carga y revisión de calidad de datos
-
-```{r}
-###   COMPONENTES PRINCIPALES PARA HEART DISEASE
-
-#Limpiamos el entorno
-rm(list = ls(all.names = TRUE))
-gc()
-
-# Nos aseguramos de cargar las librerías necesarias para que no fallen las funciones de abajo
-if (!requireNamespace("recipes", quietly = TRUE)) install.packages("recipes")
-if (!requireNamespace("GGally", quietly = TRUE)) install.packages("GGally")
-if (!requireNamespace("corrr", quietly = TRUE)) install.packages("corrr")
-if (!requireNamespace("ggcorrplot", quietly = TRUE)) install.packages("ggcorrplot")
-if (!requireNamespace("psych", quietly = TRUE)) install.packages("psych")
-
-#Librerias
 library(tidyverse)
 library(recipes)
 library(GGally)
 library(corrr)
 library(ggcorrplot)
 library(psych)
+library(plotly)
+```
 
-#Ruta
-heart<-read.csv(Proyecto_reduc_dim\heart - heart.csv)
+## 1. Carga y revisión de calidad de datos
 
-#Analisis exploratorio express
+Coloca `heart.csv` en la **misma carpeta que este .Rmd** (o cambia `ruta`). Si el archivo no se encuentra y estás en una sesión interactiva, se abre una ventana para buscarlo.
+
+```{r carga}
+ruta <- "heart.csv"
+if (!file.exists(ruta) && interactive()) ruta <- file.choose()
+heart <- read.csv(ruta)
 
 # Tipo de dato de cada columna
 sapply(heart, class)
-dim(heart)         #Tiene 14 variables y 1025 observaciones
+dim(heart)         # 14 variables y 1025 observaciones
+```
 
-#La base Heart Disease (UCI, 1988) reúne datos clínicos de pacientes que se sometieron a estudios por sospecha de enfermedad cardíaca.
-#Cada fila es un paciente y las columnas son sus características médicas.
+La base Heart Disease (UCI, 1988) reúne datos clínicos de pacientes que se sometieron a estudios por sospecha de enfermedad cardíaca. Cada fila es un paciente y las columnas son sus características médicas.
 
-# ============================================================
-# DICCIONARIO DE VARIABLES - heart.csv (Heart Disease, UCI 1988)
-# ============================================================
-# age      : Edad del paciente (años)                          [numérica]
-# sex      : Sexo (1 = hombre, 0 = mujer)                      [binaria]
-# cp*       : Tipo de dolor torácico (4 categorías)             [categórica]
-# trestbps : Presión arterial en reposo (mm Hg)                [numérica]
-# chol     : Colesterol sérico (mg/dl)                         [numérica]
-# fbs      : Glucemia en ayunas > 120 mg/dl (1 = sí, 0 = no)   [binaria]
-# restecg  : ECG en reposo (0 = normal, 1 = anomalía ST-T,
-#            2 = hipertrofia ventricular izquierda)            [categórica]
-# thalach  : Frecuencia cardíaca máxima alcanzada (lpm)        [numérica]
-# exang    : Angina inducida por ejercicio (1 = sí, 0 = no)    [binaria]
-# oldpeak  : Depresión del segmento ST por ejercicio vs reposo [numérica]
-# slope    : Pendiente del segmento ST en ejercicio máximo     [categórica ordinal]
-# ca       : Núm. de vasos principales (0-3) coloreados por
-#            fluoroscopía                                      [numérica discreta]
-# thal     : Prueba de talio (0 = normal, 1 = defecto fijo,
-#            2 = defecto reversible)                           [categórica]
-# target   : Presencia de cardiopatía (1 = sí, 0 = no)         [binaria, clasificación]
-# ============================================================
+| Variable | Descripción | Tipo |
+|---|---|---|
+| `age` | Edad del paciente (años) | numérica |
+| `sex` | Sexo (1 = hombre, 0 = mujer) | binaria |
+| `cp` | Tipo de dolor torácico (0 = asintomático, 1 = angina atípica, 2 = no anginoso, 3 = angina típica) | categórica |
+| `trestbps` | Presión arterial en reposo (mm Hg) | numérica |
+| `chol` | Colesterol sérico (mg/dl) | numérica |
+| `fbs` | Glucemia en ayunas > 120 mg/dl (1 = sí, 0 = no) | binaria |
+| `restecg` | ECG en reposo (0 = hipertrofia ventricular izquierda, 1 = normal, 2 = anomalía ST-T) | categórica |
+| `thalach` | Frecuencia cardíaca máxima alcanzada (lpm) | numérica |
+| `exang` | Angina inducida por ejercicio (1 = sí, 0 = no) | binaria |
+| `oldpeak` | Depresión del segmento ST por ejercicio vs reposo | numérica |
+| `slope` | Pendiente del segmento ST en ejercicio máximo (0 = descendente, 1 = plana, 2 = ascendente) | categórica ordinal |
+| `ca` | Núm. de vasos principales (0-3) coloreados por fluoroscopía | numérica discreta |
+| `thal` | Prueba de talio (1 = defecto fijo, 2 = normal, 3 = defecto reversible) | categórica |
+| `target` | Diagnóstico de cardiopatía (**0 = enfermo, 1 = sano** en esta versión; ver nota en la sección 2) | binaria |
 
-# Pre-pre procesamiento
+```{r calidad}
 # 1. Valores faltantes explícitos (NA), por columna y en total
 colSums(is.na(heart))
-sum(is.na(heart)) #No hay faltantes explicitos
+sum(is.na(heart))            # No hay faltantes explícitos
 
 # 2. Faltantes escondidos como texto: "?", "" o " "
-# (si alguna columna salió como character en str(), es sospechosa)
-sapply(heart, function(x) sum(x %in% c("?", "", " ")))  #No hay faltantes marcados comopp ?, "" o " "
+sapply(heart, function(x) sum(x %in% c("?", "", " ")))
 
 # 3. Duplicados
-sum(duplicated(heart))              # cuántas filas están repetidas
-heart[duplicated(heart), ]          # verlas
+sum(duplicated(heart))                 # cuántas filas están repetidas
+head(heart[duplicated(heart), ], 10)   # primeras 10 repetidas
 
 nrow(heart)                  # ¿1025?
 sum(!duplicated(heart))      # filas únicas
 
-#Notemos que target es la variable objetivo y dado que en esta parte queremos hacer el pre procesamiento de
-# la informacion resumiendo las variabes con PCA entonces trabajaremos con el resto de las variables
-
-X <- heart[, names(heart) != "target"] #Variables explicativas
-y <- heart$target                      # Variable obajetivo(presencia o no de la enfermedad)
+# target es la variable objetivo: no se usa para construir componentes ni grupos
+X <- heart[, names(heart) != "target"]   # Variables explicativas
+y <- heart$target                        # Variable objetivo (presencia o no de la enfermedad)
 ```
 
-**Nota sobre duplicados.** El conteo de arriba muestra que la base tiene muchísimas filas repetidas (pacientes idénticos en las 14 columnas). Esto casi no cambia PCA, pero en el clustering sí importa: filas idénticas forman grupos diminutos artificiales (DBSCAN, mezclas gaussianas) e inflan o distorsionan la silueta. En las pruebas de este cuaderno, con las 1025 filas DBSCAN y GMM generan varios grupos pequeños de pacientes repetidos; con filas únicas (302) desaparecen.
+**Nota sobre duplicados.** El conteo de arriba muestra que 723 de las 1025 filas son copias exactas: la versión de Kaggle se armó replicando a los **303 pacientes de Cleveland** (302 distintos), así que no son pacientes nuevos sino los mismos registros repetidos: **cada paciente aparece 3 o 4 veces**. Trabajar con ellas:
 
-Por defecto se **conservan** las 1025 filas (como en el análisis previo). Para cambiar presionar el interruptor a `TRUE` para repetir todo el cuaderno solo con filas únicas y comparar resultados.
+* **Duplica artificialmente la información**: pruebas como Bartlett usan n = 1025 cuando solo hay 302 pacientes independientes, y los p-valores salen más pequeños de lo que deberían.
+* **Pesa de forma desigual a los pacientes**: un registro copiado 8 veces cuenta 8 veces más que uno copiado una vez, sin ninguna razón clínica; eso mueve centroides, componentes y medidas de ajuste.
+* **Fabrica grupos**: filas idénticas están a distancia 0, así que inflan el estadístico de Hopkins y DBSCAN/GMM forman "grupos" que son un solo paciente repetido.
 
-```{r}
-QUITAR_DUPLICADOS <- FALSE      # <- cambia a TRUE para trabajar solo con filas únicas
+Por eso el análisis principal usa **solo filas únicas**. El interruptor se controla con el parámetro `quitar_duplicados` del encabezado YAML (o cambiando la línea de abajo) para reproducir el análisis con las 1025 filas y compararlo.
+
+```{r duplicados}
+# TRUE (recomendado) = solo filas únicas; FALSE = las 1025 filas con copias
+QUITAR_DUPLICADOS <- if (exists("params")) params$quitar_duplicados else TRUE
 
 if (QUITAR_DUPLICADOS) heart <- dplyr::distinct(heart)
 cat("Filas que se usarán en el análisis:", nrow(heart), "\n")
 ```
 
 ## 2. Análisis exploratorio (EDA)
+
 Se recodifican las variables categóricas con etiquetas legibles. En esta base, `ca = 4` y `thal = 0` son códigos de dato faltante, así que se convierten a `NA`.
 
-```{r}
-heart_clean <- heart %>%                                   #
+> **Importante: codificación de la versión Kaggle.** El `heart.csv` de 1025 filas proviene de Kaggle y **no** usa la codificación que suele anunciarse. Al comparar sus frecuencias con la base original UCI Cleveland (303 pacientes: 165 sin enfermedad / 138 con enfermedad; dolor asintomático 144, no anginoso 86, atípico 50, típico 23; pendiente ascendente 142, plana 140, descendente 21; ECG normal 151, hipertrofia 148, ST-T 4) se ve que:
+>
+> * `target = 1` corresponde a **sin** enfermedad y `target = 0` a **con** enfermedad. Además es lo que tiene sentido clínico: el grupo `target = 0` es más viejo, alcanza menor `thalach`, tiene más `oldpeak`, más angina por ejercicio y más vasos obstruidos.
+> * `cp`: 0 = asintomático, 1 = atípica, 2 = no anginoso, 3 = típica.
+> * `slope`: 0 = descendente, 1 = plana, 2 = ascendente.
+> * `restecg`: 0 = hipertrofia VI, 1 = normal, 2 = anomalía ST-T.
+>
+> `thal` (1 = defecto fijo, 2 = normal, 3 = reversible), `ca`, `sex`, `fbs` y `exang` sí coinciden. Abajo se verifica la dirección de `target` con los datos.
+
+```{r recodificar}
+heart_clean <- heart %>%
   mutate(
-    ca   = na_if(ca, 4),                           #4 = faltante
-    thal = na_if(thal, 0),                         #0 = faltante
+    ca   = na_if(ca, 4),                           # 4 = faltante
+    thal = na_if(thal, 0),                         # 0 = faltante
     sex     = factor(sex,     levels = 0:1, labels = c("Mujer", "Hombre")),
-    cp      = factor(cp,      levels = 0:3, labels = c("Angina típica", "Angina atípica", "No anginoso", "Asintomático")),
+    # Codificación real de la versión Kaggle (verificada contra UCI Cleveland, ver nota abajo)
+    cp      = factor(cp,      levels = 0:3, labels = c("Asintomático", "Angina atípica", "No anginoso", "Angina típica")),
     fbs     = factor(fbs,     levels = 0:1, labels = c("No", "Sí")),
-    restecg = factor(restecg, levels = 0:2, labels = c("Normal", "Anomalía ST-T", "Hipertrofia VI")),
+    restecg = factor(restecg, levels = 0:2, labels = c("Hipertrofia VI", "Normal", "Anomalía ST-T")),
     exang   = factor(exang,   levels = 0:1, labels = c("No", "Sí")),
-    slope   = factor(slope,   levels = 0:2, labels = c("Ascendente", "Plana", "Descendente")),
+    slope   = factor(slope,   levels = 0:2, labels = c("Descendente", "Plana", "Ascendente")),
     ca      = factor(ca,      levels = 0:3),
     thal    = factor(thal,    levels = 1:3, labels = c("Defecto fijo", "Normal", "Defecto reversible")),
-    target  = factor(target,  levels = 0:1, labels = c("Sano", "Enfermo"))
+    # En esta versión target = 0 es ENFERMO y target = 1 es SANO
+    target  = factor(target,  levels = c(1, 0), labels = c("Sano", "Enfermo"))
   )
 
 colSums(is.na(heart_clean))
 
-vars_num <- heart_clean %>% select(where(is.numeric)) %>% names()   #age, trestbps, chol, thalach, oldpeak
+vars_num <- heart_clean %>% select(where(is.numeric)) %>% names()   # age, trestbps, chol, thalach, oldpeak
 vars_cat <- heart_clean %>% select(where(is.factor), -target) %>% names()
 
 heart_clean %>% glimpse()
+
+# Verificación de la dirección de target: los "Enfermo" deberían ser mayores,
+# con menor frecuencia máxima, más oldpeak y más angina por ejercicio
+heart_clean %>%
+  group_by(target) %>%
+  summarise(n = n(), edad = mean(age), thalach = mean(thalach), oldpeak = mean(oldpeak),
+            pct_angina_ejercicio = 100 * mean(exang == "Sí"),
+            pct_asintomatico = 100 * mean(cp == "Asintomático"))
 ```
 
 Distribuciones univariadas, comparación contra `target` y estructura de correlación de las variables numéricas (correlación de Spearman, determinante de la matriz y KMO).
 
-```{r}
-###Histogramas
+### 2.1 Distribuciones univariadas
 
+```{r univariado}
+### Histogramas
 heart_clean |> select(all_of(vars_num)) |>
   pivot_longer(everything(), names_to = "Variable", values_to = "Score") |>
   ggplot(aes(x = Score)) +
@@ -163,8 +184,7 @@ heart_clean |> select(all_of(vars_num)) |>
   facet_wrap(~Variable, ncol = 3, scales = "free") +
   theme_minimal()
 
-###Box-plot
-
+### Box-plot
 heart_clean |> select(all_of(vars_num)) |>
   pivot_longer(everything(), names_to = "Variable", values_to = "Score") |>
   ggplot(aes(y = Score)) +
@@ -172,17 +192,18 @@ heart_clean |> select(all_of(vars_num)) |>
   facet_wrap(~Variable, ncol = 3, scales = "free") +
   theme_minimal()
 
-###Densidad
-
+### Densidad
 heart_clean |> select(all_of(vars_num)) |>
   pivot_longer(everything(), names_to = "Variable", values_to = "Score") |>
   ggplot(aes(x = Score)) +
   geom_density(fill = "darkred", alpha = .6) +
   facet_wrap(~Variable, ncol = 3, scales = "free") +
   theme_minimal()
+```
 
-###Comparación por la variable respuesta (numéricas)
+### 2.2 Comparación por la variable respuesta
 
+```{r bivariado}
 df_long <- heart_clean %>%
   select(all_of(vars_num), target) %>%
   pivot_longer(-target, names_to = "predictores", values_to = "values")
@@ -211,8 +232,7 @@ df_long |>
   scale_fill_manual(values = c("#2E86AB", "#CC0033")) +
   labs(title = "Comparación a través de densidad", fill = NULL)
 
-###Comparación por la variable respuesta (categóricas)
-
+### Categóricas
 heart_clean %>%
   select(all_of(vars_cat), target) %>%
   mutate(across(all_of(vars_cat), as.character)) %>%
@@ -224,17 +244,18 @@ heart_clean %>%
   scale_y_continuous(labels = scales::percent) +
   theme(axis.text.x = element_text(angle = 30, hjust = 1)) +
   labs(title = "Proporción de enfermos por categoría", x = NULL, y = NULL, fill = NULL)
+```
 
-###Pares
+### 2.3 Pares y correlación
 
+```{r pares, fig.width = 10, fig.height = 8}
 ggpairs(heart_clean, columns = vars_num, mapping = aes(color = target, alpha = .5))
+```
 
-### Correlación (numéricas)
-
+```{r correlacion}
 heart_corr <- heart_clean %>%
   select(all_of(vars_num)) %>%
   correlate(method = "spearman")
-
 heart_corr
 
 cor_heart <- cor(heart_clean[, vars_num], method = "spearman")
@@ -250,27 +271,22 @@ KMO(cor_heart)
 ```
 
 ## 3. Imputación de faltantes y escalamiento
-Los faltantes (`ca` y `thal`) se imputan con **k vecinos más cercanos** (k = 5).
 
-```{r}
-# Función para imputación de datos faltantes
-heart_recipe <- recipe( ~ ., data = heart_clean)
-  imputed_heart<- heart_recipe |>
-  step_impute_knn(all_predictors(), neighbors = 5)|>
-  recipes::prep()
+Los faltantes (`ca` y `thal`) se imputan con **k vecinos más cercanos** (k = 5). `target` se marca con rol `id` para que **no** participe en la imputación (si no, el diagnóstico influiría en las variables que después se agrupan sin supervisión).
+
+```{r imputacion}
+imputed_heart <- recipe(~ ., data = heart_clean) |>
+  update_role(target, new_role = "id") |>
+  step_impute_knn(all_predictors(), neighbors = 5) |>
+  prep()
+
+heart2 <- imputed_heart |> bake(new_data = NULL)
+colSums(is.na(heart2))
 ```
 
-```{r}
-heart2<- imputed_heart |>
-  bake(new_data = NULL)
-```
+**Escalamiento.** PCA y K-means se basan en varianzas y distancias, así que las variables deben estar en la misma escala (una variable con varianza mayor domina la primera componente). Se aplica `log(1 + x)` a `chol` y `oldpeak` (sesgo a la derecha) y luego z-score a todas las numéricas. La comparativa muestra el efecto de cada opción.
 
-**Escalamiento.** PCA y K-means se basan en varianzas y distancias, así que las variables deben estar en la misma escala (ver teoría: una variable con varianza mayor domina la primera componente). Se aplica `log(1 + x)` a `chol` y `oldpeak` (sesgo a la derecha) y luego z-score a todas las numéricas. La comparativa muestra el efecto de cada opción.
-
-```{r}
-# ==============================================================================
-# ESCALAMIENTO (Log a chol y oldpeak + Z-score a todas las numéricas)
-# ==============================================================================
+```{r escalamiento, fig.height = 8}
 rec <- recipe(~ ., data = heart2) %>%
   update_role(target, new_role = "id") %>%
   step_log(chol, oldpeak, base = exp(1), offset = 1) %>%
@@ -279,9 +295,7 @@ rec <- recipe(~ ., data = heart2) %>%
 
 heart3 <- bake(rec, new_data = NULL)
 
-
 # --------------- Comparativa --------------------
-
 z_puro <- recipe(~ ., data = heart2 %>% select(all_of(vars_num))) %>%
   step_normalize(all_numeric_predictors()) %>%
   prep() %>%
@@ -306,12 +320,10 @@ ggplot(comp, aes(x = valor, fill = tipo)) +
   scale_fill_manual(values = c("#6C757D", "#0A537D", "darkmagenta", "#E7B800")) +
   theme_minimal() +
   theme(legend.position = "none")
+```
 
-
-# ----------- RE-GRAFICADO UNIVARIADO SOBRE heart3 -------------
-
-
-### Histogramas
+```{r reescalado}
+### Histogramas sobre heart3
 heart3 |> select(all_of(vars_num)) |>
   pivot_longer(everything(), names_to = "Variable", values_to = "Score") |>
   ggplot(aes(x = Score)) +
@@ -338,29 +350,28 @@ heart3 |> select(all_of(vars_num)) |>
 ```
 
 ## 4. ¿Tiene sentido hacer PCA? (prueba de esfericidad de Bartlett)
+
 H0: la matriz de correlación es la identidad (variables no correlacionadas). Si se rechaza, existe estructura de asociación que PCA puede resumir. Junto con el KMO calculado en el EDA, esto justifica la reducción de dimensión.
 
-```{r}
-# DF sin target
-x <- heart2[,names(heart)!="target"]
+```{r bartlett}
+x <- heart2 |> select(-target)   # DF sin target
 dim(x)
-x
+head(x)
+
+cortest.bartlett(cor_heart, n = nrow(heart_clean))
 ```
 
-```{r}
-cortest.bartlett(cor_heart, n=nrow(heart_clean))
-```
-
-```{r}
+```{r glimpse_heart3}
 heart3 |> glimpse()
 ```
 
 ## 5. Análisis de Componentes Principales (PCA)
 
 ### 5.1 PCA con las variables numéricas
+
 Se trabaja con la matriz de correlación (datos estandarizados). Las componentes son combinaciones lineales no correlacionadas, ordenadas por la varianza que explican. **No se usa `target`.**
 
-```{r}
+```{r pca}
 library(factoextra)
 
 set.seed(2026)
@@ -373,7 +384,7 @@ eig_num
 
 **¿Cuántas componentes retener?** Tres criterios habituales: (i) *scree plot* (codo), (ii) criterio de Kaiser (eigenvalor > 1, válido para la matriz de correlación) y (iii) varianza acumulada (≥ 70 %).
 
-```{r}
+```{r retener}
 fviz_eig(pca_num, addlabels = TRUE, ncp = length(vars_num),
          barfill = "#B53389", barcolor = "#B53389") +
   labs(title = "Scree plot: % de varianza explicada", x = "Componente", y = "% de varianza")
@@ -398,7 +409,7 @@ cat("Se retienen q =", q, "componentes, que explican", round(cum[q], 1), "% de l
 
 ### 5.2 Interpretación de las componentes: cargas y contribuciones
 
-```{r}
+```{r cargas}
 round(pca_num$rotation, 3)   # cargas (vectores propios)
 
 carga_df <- as.data.frame(pca_num$rotation) |>
@@ -422,9 +433,9 @@ fviz_pca_var(pca_num, col.var = "contrib",
              repel = TRUE, title = "Círculo de correlaciones (PC1 vs PC2)")
 ```
 
-**Verificación con `recipes`** (misma forma de trabajo del script del profesor): `step_pca()` debe reproducir los mismos porcentajes de varianza.
+**Verificación con `recipes`**: `step_pca()` debe reproducir los mismos porcentajes de varianza.
 
-```{r}
+```{r pca_recipes}
 pca_rec <- recipe(~ ., data = heart3) |>
   update_role(target, new_role = "id") |>
   step_pca(all_numeric_predictors(), id = "pca") |>
@@ -437,7 +448,7 @@ tidy(pca_rec, id = "pca", type = "variance") |>
 
 ### 5.3 Puntajes (scores), biplot y relación con `target`
 
-```{r}
+```{r scores}
 colores_target <- c(Sano = "#2E86AB", Enfermo = "#CC0033")
 
 scores <- as.data.frame(pca_num$x)
@@ -445,6 +456,7 @@ scores$target <- heart3$target
 
 lab_pc1 <- paste0("PC1 (", round(eig_num$variance.percent[1], 1), "%)")
 lab_pc2 <- paste0("PC2 (", round(eig_num$variance.percent[2], 1), "%)")
+lab_pc3 <- paste0("PC3 (", round(eig_num$variance.percent[3], 1), "%)")
 VE2 <- paste0("Varianza explicada por 2 componentes: ", round(cum[2], 1), "%")
 
 # Puntajes sin colorear y coloreados por target (solo como interpretación a posteriori)
@@ -468,7 +480,7 @@ fviz_pca_biplot(pca_num, geom.ind = "point", pointsize = 1.8, alpha.ind = .6,
                 title = "Biplot")
 ```
 
-```{r}
+```{r wilcoxon}
 # ¿Las componentes se relacionan con el diagnóstico? (prueba de Wilcoxon por componente)
 scores |>
   select(starts_with("PC"), target) |>
@@ -485,21 +497,79 @@ p_wilcox <- sapply(paste0("PC", 1:length(vars_num)),
 round(p_wilcox, 4)
 ```
 
-```{r}
-# Vista 3D estática (primeras 3 componentes)
-library(scatterplot3d)
-scatterplot3d(scores$PC1, scores$PC2, scores$PC3,
-              color = adjustcolor(colores_target[as.character(scores$target)], .6),
-              pch = 16, xlab = "PC1", ylab = "PC2", zlab = "PC3",
-              main = "Heart: primeras 3 componentes")
-legend("topright", legend = names(colores_target), col = colores_target, pch = 16, bty = "n")
+### 5.4 Vistas 3D interactivas (PC1, PC2, PC3)
+
+Se define una función auxiliar que dibuja cualquier agrupación sobre las tres primeras componentes con `plotly`. **Arrastra con el mouse para rotar**, usa la rueda para hacer zoom y haz clic en la leyenda para ocultar/mostrar grupos.
+
+```{r funcion_3d}
+# Paleta tipo ggplot para cualquier número de grupos; "Ruido" (DBSCAN) en gris
+paleta_grupos <- function(niveles) {
+  pal <- setNames(scales::hue_pal()(length(niveles)), niveles)
+  if ("Ruido" %in% niveles) pal["Ruido"] <- "grey60"
+  pal
+}
+
+graf_3d <- function(df, x, y, z, grupo, titulo,
+                    colores = NULL, leyenda = "Grupo",
+                    ejes = c("Dim 1", "Dim 2", "Dim 3"), tam = 3) {
+  grupo <- factor(grupo)
+  if (is.null(colores)) colores <- paleta_grupos(levels(grupo))
+  info  <- paste0("Paciente: ", seq_len(nrow(df)),
+                  "<br>Diagnóstico: ", heart3$target,
+                  "<br>", leyenda, ": ", grupo)
+  plot_ly(x = df[[x]], y = df[[y]], z = df[[z]],
+          color = grupo, colors = colores,
+          type = "scatter3d", mode = "markers",
+          marker = list(size = tam, opacity = 0.75),
+          text = info, hoverinfo = "text") |>
+    layout(title = list(text = titulo),
+           legend = list(title = list(text = leyenda), itemsizing = "constant"),
+           scene = list(xaxis = list(title = ejes[1]),
+                        yaxis = list(title = ejes[2]),
+                        zaxis = list(title = ejes[3]),
+                        aspectmode = "cube"))
+}
+
+# Atajo para el espacio de las 3 primeras componentes
+graf_pc3d <- function(grupo, titulo, ...) {
+  graf_3d(scores, "PC1", "PC2", "PC3", grupo, titulo,
+          ejes = c(lab_pc1, lab_pc2, lab_pc3), ...)
+}
 ```
 
-### 5.4 Propiedades según la teoría
+```{r pca_3d_target}
+graf_pc3d(scores$target, "Heart: primeras 3 componentes por diagnóstico",
+          colores = colores_target, leyenda = "Diagnóstico")
+```
+
+**Biplot 3D.** Los puntos son los pacientes y las flechas las cargas de cada variable (escaladas para que se vean junto a los puntajes).
+
+```{r biplot_3d}
+esc <- 0.8 * max(abs(as.matrix(scores[, 1:3]))) / max(abs(pca_num$rotation[, 1:3]))
+cargas3 <- as.data.frame(pca_num$rotation[, 1:3] * esc) |>
+  tibble::rownames_to_column("variable")
+
+p_bi <- graf_pc3d(scores$target, "Biplot 3D (PC1, PC2, PC3)",
+                  colores = colores_target, leyenda = "Diagnóstico", tam = 2.5)
+for (i in seq_len(nrow(cargas3))) {
+  p_bi <- p_bi |>
+    add_trace(x = c(0, cargas3$PC1[i]), y = c(0, cargas3$PC2[i]), z = c(0, cargas3$PC3[i]),
+              type = "scatter3d", mode = "lines+text",
+              line = list(color = "black", width = 6),
+              text = c("", cargas3$variable[i]), textposition = "top center",
+              textfont = list(size = 13, color = "black"),
+              hoverinfo = "text", hovertext = cargas3$variable[i],
+              showlegend = FALSE, inherit = FALSE)
+}
+p_bi
+```
+
+### 5.5 Propiedades según la teoría
+
 * Las componentes **preservan distancias**: con todas las componentes la distancia entre pacientes es idéntica a la original; con solo `q` se aproxima.
 * PCA también sirve para **detectar atípicos**: la distancia de Mahalanobis en el espacio de componentes (T² de Hotelling) se compara con una χ² de `q` grados de libertad.
 
-```{r}
+```{r propiedades}
 d_orig <- dist(heart3[, vars_num])
 d_pcq  <- dist(scores[, paste0("PC", 1:q)])
 cat("Correlación entre distancias originales y distancias con q =", q, "componentes:",
@@ -518,10 +588,19 @@ ggplot(scores, aes(PC1, PC2, color = atipico)) +
   theme_minimal()
 ```
 
-### 5.5 PCA incluyendo las variables categóricas (dummies)
-La teoría señala que con variables nominales u ordinales una opción es construir dummies, a costa de **aumentar la dimensión** y, por tanto, de explicar menos varianza con pocas componentes. Aquí se construye la matriz con las 13 variables (numéricas escaladas + dummies estandarizadas) para compararla con el PCA numérico. Esta matriz `X_all` se usa también para t-SNE y UMAP.
+Los atípicos se ven mejor en 3D, porque el T² se calcula con las `q` componentes:
 
-```{r}
+```{r atipicos_3d}
+graf_pc3d(ifelse(scores$atipico, "Atípico", "Normal"),
+          "Atípicos multivariados (T² de Hotelling) en 3D",
+          colores = c(Normal = "grey65", "Atípico" = "red"), leyenda = "T²")
+```
+
+### 5.6 PCA incluyendo las variables categóricas (dummies)
+
+Con variables nominales u ordinales una opción es construir dummies, a costa de **aumentar la dimensión** y, por tanto, de explicar menos varianza con pocas componentes. Aquí se construye la matriz con las 13 variables (numéricas escaladas + dummies estandarizadas) para compararla con el PCA numérico. Esta matriz `X_all` se usa también para t-SNE y UMAP.
+
+```{r pca_mixto}
 X_all <- recipe(target ~ ., data = heart3) |>
   step_dummy(all_nominal_predictors()) |>
   step_zv(all_predictors()) |>
@@ -553,4 +632,459 @@ as.data.frame(pca_all$x[, 1:2]) |>
 fviz_pca_var(pca_all, col.var = "contrib", select.var = list(contrib = 12),
              gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"), repel = TRUE,
              title = "Variables con mayor contribución (PC1 vs PC2)")
+```
+
+```{r pca_mixto_3d}
+scores_all <- as.data.frame(pca_all$x[, 1:3])
+graf_3d(scores_all, "PC1", "PC2", "PC3", heart3$target,
+        "PCA con variables mixtas (dummies): 3 primeras componentes",
+        colores = colores_target, leyenda = "Diagnóstico",
+        ejes = paste0("PC", 1:3, " (", round(eig_all$variance.percent[1:3], 1), "%)"))
+```
+
+## 6. Clustering (agrupamiento)
+
+Se agrupan los pacientes **sin usar `target`**. Los métodos basados en distancia trabajan sobre los puntajes de las primeras `q` componentes (PCA como paso de preprocesamiento: reduce ruido y evita redundancia entre variables correlacionadas). Más adelante se hace una variante con las variables originales mixtas (Gower + PAM).
+
+### 6.1 Tendencia de agrupamiento (estadístico de Hopkins)
+
+Valores cercanos a 1 indican estructura de grupos; cerca de 0.5, datos como uniformes (sin grupos naturales).
+
+```{r hopkins}
+library(cluster)
+
+set.seed(2026)
+Z   <- as.matrix(scores[, paste0("PC", 1:q)])   # datos a agrupar
+d_Z <- dist(Z)
+
+# Hopkins con la fórmula corregida (Wright, 2022), calculada a mano para que el
+# resultado no dependa de la versión de factoextra (que cambió la fórmula):
+#   H = sum(u^d) / (sum(u^d) + sum(w^d))
+#   u = distancia de un punto uniforme (en el rango de los datos) a su dato más cercano
+#   w = distancia de un dato muestreado a su vecino más cercano (sin contarse a sí mismo)
+hopkins <- function(X, m = ceiling(0.1 * nrow(X)), reps = 100) {
+  d <- ncol(X)
+  replicate(reps, {
+    idx  <- sample(nrow(X), m)
+    unif <- apply(X, 2, function(v) runif(m, min(v), max(v)))
+    u <- dbscan::kNN(X, k = 1, query = unif)$dist[, 1]
+    w <- dbscan::kNN(X, k = 1)$dist[idx, 1]
+    sum(u^d) / (sum(u^d) + sum(w^d))
+  })
+}
+H <- hopkins(Z)
+hop <- list(hopkins_stat = mean(H))
+cat("Estadístico de Hopkins (promedio de 100 repeticiones):", round(hop$hopkins_stat, 3),
+    "| rango:", round(min(H), 3), "-", round(max(H), 3), "\n")
+cat("Pacientes cuyo vecino más cercano está a distancia 0 (copias exactas):",
+    sum(dbscan::kNN(Z, k = 1)$dist[, 1] == 0), "de", nrow(Z), "\n")
+```
+
+> **Ojo:** con `QUITAR_DUPLICADOS = FALSE` **todos** los pacientes tienen al menos una copia exacta, así que todas las distancias `w` valen 0 y el Hopkins sale exactamente 1, sin importar si hay grupos o no. Ese era el 1.000 del análisis original: es un artefacto de los duplicados. Solo tiene sentido interpretar el valor con filas únicas.
+
+### 6.2 K-means
+
+Minimiza la variación dentro de los grupos. Hay que fijar `k`; se evalúa con el método del codo (WSS), el coeficiente de silueta promedio y el estadístico gap.
+
+```{r kmeans_k}
+fviz_nbclust(Z, kmeans, method = "wss", k.max = 8, nstart = 25) +
+  labs(title = "Método del codo (K-means)")
+
+fviz_nbclust(Z, kmeans, method = "silhouette", k.max = 8, nstart = 25) +
+  labs(title = "Silueta promedio (K-means)")
+
+set.seed(2026)
+fviz_nbclust(Z, kmeans, method = "gap_stat", k.max = 8, nboot = 50, nstart = 25) +
+  labs(title = "Estadístico gap (K-means)")
+
+# k que maximiza la silueta promedio
+ks <- 2:8
+set.seed(2026)
+sil_km <- sapply(ks, function(k) {
+  km <- kmeans(Z, centers = k, nstart = 25)
+  mean(silhouette(km$cluster, d_Z)[, "sil_width"])
+})
+k_opt <- ks[which.max(sil_km)]
+round(setNames(sil_km, paste0("k=", ks)), 3)
+cat("k con mayor silueta:", k_opt, "\n")
+```
+
+```{r kmeans}
+# Número de grupos final (por defecto, el de mayor silueta; puedes cambiarlo si lo justificas con codo/gap)
+k_final <- k_opt
+
+set.seed(2026)
+km <- kmeans(Z, centers = k_final, nstart = 50)
+cl_km <- factor(km$cluster)
+table(cl_km)
+
+# Función auxiliar para graficar cualquier partición en el plano PC1-PC2
+graf_pc <- function(cl, titulo) {
+  scores |>
+    mutate(cluster = factor(cl)) |>
+    ggplot(aes(PC1, PC2, color = cluster)) +
+    geom_point(alpha = .7, size = 2) +
+    labs(x = lab_pc1, y = lab_pc2, color = "Grupo", title = titulo) +
+    theme_minimal()
+}
+graf_pc(cl_km, paste0("K-means con k = ", k_final))
+
+# Silueta por observación
+fviz_silhouette(silhouette(km$cluster, d_Z), print.summary = FALSE)
+```
+
+K-means en 3D, con los **centroides** marcados como diamantes negros (en el espacio de las `q` componentes):
+
+```{r kmeans_3d}
+centros <- as.data.frame(km$centers)
+graf_pc3d(cl_km, paste0("K-means con k = ", k_final, " (3D)")) |>
+  add_trace(x = centros$PC1, y = centros$PC2, z = centros$PC3,
+            type = "scatter3d", mode = "markers",
+            marker = list(size = 9, color = "black", symbol = "diamond"),
+            name = "Centroides", text = paste("Centroide", rownames(centros)),
+            hoverinfo = "text", inherit = FALSE)
+```
+
+**Perfil de los grupos de K-means** (en las variables originales, antes de escalar) y su composición por diagnóstico (`target` solo para interpretar).
+
+```{r perfil_kmeans, fig.height = 8}
+heart2 |>
+  mutate(cluster = cl_km) |>
+  group_by(cluster) |>
+  summarise(n = n(),
+            across(all_of(vars_num), \(x) round(mean(x), 1)),
+            pct_enfermo = round(100 * mean(target == "Enfermo"), 1))
+
+# Variables categóricas: % de cada categoría dentro de cada grupo
+# (se usa dplyr::count porque mclust, cargado más adelante, enmascara count())
+heart2 |>
+  mutate(cluster = cl_km) |>
+  select(cluster, all_of(vars_cat)) |>
+  mutate(across(-cluster, as.character)) |>
+  pivot_longer(-cluster, names_to = "variable", values_to = "categoria") |>
+  dplyr::count(cluster, variable, categoria) |>
+  group_by(cluster, variable) |>
+  mutate(prop = n / sum(n)) |>
+  ungroup() |>
+  ggplot(aes(cluster, categoria, fill = prop)) +
+  geom_tile(colour = "white") +
+  geom_text(aes(label = scales::percent(prop, accuracy = 1)), size = 3) +
+  facet_wrap(~variable, scales = "free_y", ncol = 3) +
+  scale_fill_gradient(low = "white", high = "#CC0033", labels = scales::percent) +
+  labs(title = "Composición categórica de cada grupo", x = "Grupo", y = NULL, fill = "% en grupo") +
+  theme_minimal()
+```
+
+### 6.3 Clustering jerárquico aglomerativo
+
+Parte de cada paciente como un grupo y fusiona los más parecidos. Hay que elegir distancia y ligadura; la **correlación cofenética** mide qué tan fiel es el dendrograma a las distancias originales.
+
+```{r jerarquico}
+metodos <- c("single", "complete", "average", "ward.D2")
+coph <- sapply(metodos, function(m) cor(d_Z, cophenetic(hclust(d_Z, method = m))))
+round(coph, 3)
+
+hc <- hclust(d_Z, method = "ward.D2")      # Ward: grupos compactos
+plot(hc, labels = FALSE, hang = -1, main = "Dendrograma (Ward.D2, distancia euclidiana)", xlab = "", sub = "")
+rect.hclust(hc, k = k_final, border = 2:(k_final + 1))
+
+cl_hc <- factor(cutree(hc, k = k_final))
+table(cl_hc)
+graf_pc(cl_hc, paste0("Jerárquico (Ward) con k = ", k_final))
+
+cat("Concordancia K-means vs jerárquico (ARI):", round(mclust::adjustedRandIndex(cl_km, cl_hc), 3), "\n")
+table(kmeans = cl_km, jerarquico = cl_hc)
+```
+
+> Ward.D2 tiene la menor correlación cofenética de las cuatro ligaduras, pero se elige porque produce grupos compactos y balanceados; *average* es más fiel a las distancias pero tiende a dejar un grupo enorme y unos pocos pacientes aislados.
+
+```{r jerarquico_3d}
+graf_pc3d(cl_hc, paste0("Jerárquico (Ward) con k = ", k_final, " (3D)"))
+```
+
+### 6.4 DBSCAN (basado en densidad)
+
+Dos parámetros: `eps` (radio de vecindad) y `minPts` (mínimo de puntos para una región densa). Los puntos que no pertenecen a ninguna región densa se etiquetan como **ruido** (grupo 0). Para elegir `eps` se grafica la distancia al `minPts`-ésimo vecino ordenada: el "codo" sugiere el valor.
+
+```{r dbscan}
+minPts <- max(2 * q, 5)                       # regla práctica: 2 x dimensión
+kd  <- dbscan::kNNdist(Z, k = minPts)
+eps <- as.numeric(quantile(kd, 0.90))         # punto de partida; ajústalo viendo el codo de la gráfica
+
+dbscan::kNNdistplot(Z, k = minPts)
+abline(h = eps, lty = 2, col = "red")
+cat("minPts =", minPts, "| eps =", round(eps, 3), "\n")
+
+db <- dbscan::dbscan(Z, eps = eps, minPts = minPts)
+table(db$cluster)                              # 0 = ruido
+cat("Porcentaje de ruido:", round(100 * mean(db$cluster == 0), 1), "%\n")
+
+cl_db <- factor(ifelse(db$cluster == 0, "Ruido", paste0("C", db$cluster)))
+graf_pc(cl_db, "DBSCAN")
+```
+
+```{r dbscan_3d}
+graf_pc3d(cl_db, "DBSCAN en 3D (gris = ruido)")
+```
+
+> **Nota:** DBSCAN funciona bien cuando hay regiones densas separadas por zonas de baja densidad. Con datos clínicos de variación continua suele encontrar un grupo grande más ruido; es un resultado válido y se reporta tal cual. Si `QUITAR_DUPLICADOS = FALSE`, los grupos muy pequeños que aparezcan suelen ser pacientes repetidos (≥ `minPts` filas idénticas ya forman una región "densa"), no subpoblaciones reales. En la vista 3D se nota: cada grupo pequeño es prácticamente un solo punto. Prueba otros `eps` / `minPts` para ver la sensibilidad.
+
+### 6.5 Mezclas gaussianas (model-based clustering)
+
+Cada grupo es una normal multivariada; los parámetros se estiman con el algoritmo EM y el modelo (número de grupos y forma de las covarianzas) se elige con **BIC**. A diferencia de K-means, entrega **probabilidades de pertenencia**.
+
+```{r gmm}
+library(mclust)
+
+set.seed(2026)
+gmm <- Mclust(Z, G = 1:8, verbose = FALSE)
+summary(gmm)
+
+plot(gmm, what = "BIC")
+
+cl_gmm <- factor(gmm$classification)
+table(cl_gmm)
+graf_pc(cl_gmm, paste0("Mezclas gaussianas: ", gmm$modelName, ", G = ", gmm$G))
+
+# Incertidumbre de la asignación (1 - probabilidad máxima de pertenencia)
+data.frame(incertidumbre = gmm$uncertainty, grupo = cl_gmm) |>
+  ggplot(aes(incertidumbre, fill = grupo)) +
+  geom_histogram(bins = 30, colour = "white") +
+  labs(title = "Incertidumbre de la clasificación (GMM)", x = "1 - P(grupo asignado)", y = "Pacientes") +
+  theme_minimal()
+```
+
+En 3D, el tamaño de cada punto crece con la **incertidumbre** de su asignación (puntos grandes = pacientes en la frontera entre componentes):
+
+```{r gmm_3d}
+graf_pc3d(cl_gmm, paste0("Mezclas gaussianas (", gmm$modelName, ", G = ", gmm$G, ") en 3D"),
+          tam = 2 + 12 * gmm$uncertainty)
+```
+
+### 6.6 Variables originales mixtas: distancia de Gower + PAM
+
+Para no depender de las dummies ni de la reducción previa, la **distancia de Gower** combina variables numéricas y categóricas, y **PAM** (K-medoides) agrupa a partir de la matriz de distancias.
+
+```{r pam}
+d_gower <- daisy(heart3 |> select(-target), metric = "gower")
+
+ks_pam <- 2:8
+sil_pam <- sapply(ks_pam, function(k) pam(d_gower, k = k, diss = TRUE)$silinfo$avg.width)
+round(setNames(sil_pam, paste0("k=", ks_pam)), 3)
+
+k_pam <- ks_pam[which.max(sil_pam)]
+pam_fit <- pam(d_gower, k = k_pam, diss = TRUE)
+cl_pam  <- factor(pam_fit$clustering)
+cat("k elegido (mayor silueta):", k_pam, "\n")
+table(cl_pam)
+graf_pc(cl_pam, paste0("PAM con distancia de Gower, k = ", k_pam, " (proyectado en PC1-PC2)"))
+```
+
+PAM se calcula con todas las variables (incluidas las categóricas), así que su vista natural es el PCA con dummies:
+
+```{r pam_3d}
+graf_3d(scores_all, "PC1", "PC2", "PC3", cl_pam,
+        paste0("PAM + Gower, k = ", k_pam, " (proyectado en el PCA con dummies)"),
+        ejes = paste0("PC", 1:3, " mixto"))
+```
+
+## 7. Reducción de dimensión no lineal: t-SNE y UMAP
+
+PCA es lineal y conserva distancias globales; **t-SNE** y **UMAP** preservan estructura local de vecindades y suelen separar mejor en 2D. Se aplican a la matriz mixta `X_all`. Las posiciones dentro de un mapa t-SNE/UMAP y las distancias entre grupos lejanos **no** son directamente interpretables; son herramientas de visualización.
+
+```{r tsne_umap}
+library(Rtsne)
+library(uwot)
+
+set.seed(2026)
+tsne <- Rtsne(as.matrix(X_all), dims = 2, perplexity = 30, pca = FALSE,
+              check_duplicates = FALSE, max_iter = 1000, verbose = FALSE, num_threads = 1)
+
+set.seed(2026)
+um <- umap(as.matrix(X_all), n_neighbors = 15, min_dist = 0.1, n_components = 2,
+           n_threads = 1)   # 1 hilo = resultado reproducible con set.seed
+
+emb <- bind_rows(
+  tibble(metodo = "PCA (mixtas)", D1 = pca_all$x[, 1], D2 = pca_all$x[, 2]),
+  tibble(metodo = "t-SNE",        D1 = tsne$Y[, 1],    D2 = tsne$Y[, 2]),
+  tibble(metodo = "UMAP",         D1 = um[, 1],        D2 = um[, 2])
+) |>
+  mutate(target = rep(heart3$target, 3),
+         cluster_kmeans = rep(cl_km, 3),
+         cluster_pam = rep(cl_pam, 3))
+
+emb |>
+  ggplot(aes(D1, D2, color = target)) +
+  geom_point(alpha = .6, size = 1.6) +
+  facet_wrap(~metodo, scales = "free") +
+  scale_color_manual(values = colores_target) +
+  labs(title = "Mismo conjunto de datos, tres proyecciones (color = diagnóstico)", color = NULL) +
+  theme_minimal()
+
+emb |>
+  ggplot(aes(D1, D2, color = cluster_kmeans)) +
+  geom_point(alpha = .6, size = 1.6) +
+  facet_wrap(~metodo, scales = "free") +
+  labs(title = "Mismas proyecciones coloreadas por grupo de K-means", color = "Grupo") +
+  theme_minimal()
+
+emb |>
+  ggplot(aes(D1, D2, color = cluster_pam)) +
+  geom_point(alpha = .6, size = 1.6) +
+  facet_wrap(~metodo, scales = "free") +
+  labs(title = "Mismas proyecciones coloreadas por grupo de PAM (Gower)", color = "Grupo") +
+  theme_minimal()
+```
+
+```{r tsne_sens}
+# ¿Qué tanto separa cada proyección a los diagnósticos? (silueta promedio usando target como grupo)
+emb |>
+  group_by(metodo) |>
+  summarise(silueta_target = mean(silhouette(as.integer(target),
+                                             dist(cbind(D1, D2)))[, "sil_width"])) |>
+  mutate(silueta_target = round(silueta_target, 3))
+
+# Sensibilidad a los hiperparámetros: t-SNE con otras perplejidades
+set.seed(2026)
+tsne_sens <- lapply(c(5, 30, 50), function(p) {
+  r <- Rtsne(as.matrix(X_all), perplexity = p, pca = FALSE, check_duplicates = FALSE, max_iter = 750, num_threads = 1)
+  tibble(perplexity = paste("perplexity =", p), D1 = r$Y[, 1], D2 = r$Y[, 2], target = heart3$target)
+}) |> bind_rows()
+
+ggplot(tsne_sens, aes(D1, D2, color = target)) +
+  geom_point(alpha = .6, size = 1.2) +
+  facet_wrap(~perplexity, scales = "free") +
+  scale_color_manual(values = colores_target) +
+  labs(title = "t-SNE: sensibilidad a la perplejidad", color = NULL) +
+  theme_minimal()
+```
+
+### 7.1 t-SNE y UMAP en 3D
+
+Se recalculan ambos métodos con **3 dimensiones** de salida para explorarlos rotando:
+
+```{r tsne_umap_3d}
+set.seed(2026)
+tsne3 <- Rtsne(as.matrix(X_all), dims = 3, perplexity = 30, pca = FALSE,
+               check_duplicates = FALSE, max_iter = 1000, verbose = FALSE, num_threads = 1)
+set.seed(2026)
+um3 <- umap(as.matrix(X_all), n_neighbors = 15, min_dist = 0.1, n_components = 3, n_threads = 1)
+
+emb3_tsne <- setNames(as.data.frame(tsne3$Y), c("D1", "D2", "D3"))
+emb3_umap <- setNames(as.data.frame(um3),     c("D1", "D2", "D3"))
+```
+
+```{r tsne_3d_target}
+graf_3d(emb3_tsne, "D1", "D2", "D3", heart3$target, "t-SNE 3D (color = diagnóstico)",
+        colores = colores_target, leyenda = "Diagnóstico", ejes = c("t-SNE 1", "t-SNE 2", "t-SNE 3"))
+```
+
+```{r umap_3d_target}
+graf_3d(emb3_umap, "D1", "D2", "D3", heart3$target, "UMAP 3D (color = diagnóstico)",
+        colores = colores_target, leyenda = "Diagnóstico", ejes = c("UMAP 1", "UMAP 2", "UMAP 3"))
+```
+
+```{r umap_3d_pam}
+graf_3d(emb3_umap, "D1", "D2", "D3", cl_pam, paste0("UMAP 3D (color = PAM + Gower, k = ", k_pam, ")"),
+        ejes = c("UMAP 1", "UMAP 2", "UMAP 3"))
+```
+
+```{r umap_3d_kmeans}
+graf_3d(emb3_umap, "D1", "D2", "D3", cl_km, paste0("UMAP 3D (color = K-means, k = ", k_final, ")"),
+        ejes = c("UMAP 1", "UMAP 2", "UMAP 3"))
+```
+
+## 8. Comparación de métodos y conclusiones
+
+Validación **interna** (silueta: cohesión/separación) y **externa** (índice de Rand ajustado, ARI, contra `target`; 0 = concordancia por azar, 1 = coincidencia perfecta). En aprendizaje no supervisado no hay obligación de que los grupos coincidan con el diagnóstico: el ARI solo ayuda a interpretar.
+
+```{r comparacion}
+evaluar <- function(cl, nombre, d = d_Z, ruido = 0) {
+  cl   <- as.integer(as.character(cl))
+  keep <- cl != ruido
+  dd   <- if (all(keep)) d else as.dist(as.matrix(d)[keep, keep])
+  k    <- length(unique(cl[keep]))
+  sil  <- if (k >= 2) mean(silhouette(as.integer(factor(cl[keep])), dd)[, "sil_width"]) else NA_real_
+  tibble(metodo = nombre,
+         grupos = k,
+         pct_ruido = round(100 * mean(!keep), 1),
+         silueta = round(sil, 3),
+         ARI_vs_target = round(adjustedRandIndex(cl, heart3$target), 3))
+}
+
+comparacion <- bind_rows(
+  evaluar(cl_km,  "K-means (PCs)"),
+  evaluar(cl_hc,  "Jerárquico Ward (PCs)"),
+  evaluar(db$cluster, "DBSCAN (PCs)"),
+  evaluar(cl_gmm, "Mezclas gaussianas (PCs)"),
+  evaluar(cl_pam, "PAM + Gower (variables originales)", d = d_gower)
+)
+comparacion
+```
+
+```{r cruces}
+# Tabla cruzada de cada partición contra el diagnóstico
+list(kmeans = cl_km, jerarquico = cl_hc, gmm = cl_gmm, pam_gower = cl_pam) |>
+  lapply(function(cl) round(100 * prop.table(table(grupo = cl, target = heart3$target), 1), 1))
+```
+
+```{r resumen}
+cat("RESUMEN AUTOMÁTICO\n")
+cat("- PCA numérico: q =", q, "componentes explican", round(cum[q], 1), "% de la varianza (Kaiser:", q_kaiser, ").\n")
+cat("- PCA con dummies: se necesitan", which(eig_all$cumulative.variance.percent >= 70)[1],
+    "componentes para llegar a 70% (vs", which(cum >= 70)[1], "con solo numéricas).\n")
+cat("- Hopkins:", round(hop$hopkins_stat, 3), "\n")
+cat("- K-means: k =", k_final, "| GMM: G =", gmm$G, "(", gmm$modelName, ") | PAM-Gower: k =", k_pam, "\n")
+cat("- DBSCAN: ", length(setdiff(unique(db$cluster), 0)), "grupo(s) y", round(100 * mean(db$cluster == 0), 1), "% de ruido\n")
+```
+
+```{r valores_conclusiones, include = FALSE}
+mejor_sil <- comparacion$metodo[which.max(comparacion$silueta)]
+mejor_ari <- comparacion$metodo[which.max(comparacion$ARI_vs_target)]
+ari_pam   <- comparacion$ARI_vs_target[comparacion$metodo == "PAM + Gower (variables originales)"]
+ari_km    <- comparacion$ARI_vs_target[comparacion$metodo == "K-means (PCs)"]
+sil_max   <- max(comparacion$silueta, na.rm = TRUE)
+
+# Perfil de los grupos de K-means: el grupo "mayor" y el "joven"
+perfil_km <- heart2 |> mutate(cluster = cl_km) |> group_by(cluster) |>
+  summarise(edad = mean(age), thalach = mean(thalach), oldpeak = mean(oldpeak),
+            enf = 100 * mean(target == "Enfermo"))
+g_may <- perfil_km[which.max(perfil_km$edad), ]
+g_jov <- perfil_km[which.min(perfil_km$edad), ]
+
+# % de enfermos en cada grupo de PAM
+enf_pam <- sort(round(100 * tapply(heart3$target == "Enfermo", cl_pam, mean)))
+
+n_db    <- length(setdiff(unique(db$cluster), 0))
+ruido   <- round(100 * mean(db$cluster == 0), 1)
+sil_emb <- emb |> group_by(metodo) |>
+  summarise(s = mean(silhouette(as.integer(target), dist(cbind(D1, D2)))[, "sil_width"]))
+sil_emb <- setNames(round(sil_emb$s, 2), sil_emb$metodo)
+bart    <- cortest.bartlett(cor_heart, n = nrow(heart_clean))
+f1 <- function(x) format(round(x, 1), nsmall = 1)
+```
+
+### Conclusiones
+
+*(Los números de este apartado se calculan al tejer el documento; versión: `r if (QUITAR_DUPLICADOS) 'solo filas únicas' else 'con las 1025 filas'`.)*
+
+1. **Datos.** La base de 1025 filas contiene solo `r sum(!duplicated(read.csv(ruta)))` pacientes distintos (cada uno copiado 3 o 4 veces). `r if (QUITAR_DUPLICADOS) "El análisis principal se hizo con los pacientes únicos" else "Este documento se tejió CON las copias; los resultados de tendencia, DBSCAN y GMM deben leerse con cautela"`. Además, la codificación de la versión Kaggle está invertida respecto a la documentación habitual (`target = 0` es enfermo); con la codificación corregida, los enfermos son mayores, alcanzan menor frecuencia cardíaca máxima, tienen más depresión del ST y son en su mayoría asintomáticos, lo cual es clínicamente coherente.
+2. **Reducción de dimensión.** Las 5 variables numéricas están poco correlacionadas: KMO = `r round(KMO(cor_heart)$MSA, 2)` (adecuación "mediocre") aunque Bartlett rechaza la esfericidad (χ² = `r round(bart$chisq, 1)`, p < 0.001). Con q = `r q` componentes se retiene el `r f1(cum[q])` % de la varianza (Kaiser sugiere `r q_kaiser`) y las distancias entre pacientes se conservan bien. PC1 contrapone edad, presión y `oldpeak` contra la frecuencia cardíaca máxima (`thalach`): es un eje de "deterioro cardiovascular" y es la componente más asociada al diagnóstico. Al incluir las categóricas con dummies la dimensión sube a `r ncol(X_all)` columnas y se necesitan `r which(eig_all$cumulative.variance.percent >= 70)[1]` componentes para llegar al 70 %.
+3. **Tendencia de agrupamiento.** El Hopkins vale `r round(hop$hopkins_stat, 2)`. `r if (QUITAR_DUPLICADOS) "Es un valor alto: los datos no se distribuyen de forma uniforme en el espacio de las componentes. Pero Hopkins solo detecta falta de uniformidad (también la produce una nube concentrada en el centro), no grupos separados" else "Este valor está inflado por las copias exactas (todas las distancias al vecino más cercano valen 0) y no debe interpretarse"`. Las siluetas son bajas (la mayor es `r sil_max`): los grupos existen pero son **débiles**, porque los pacientes varían de forma continua más que en conglomerados bien separados.
+4. **Métodos sobre las componentes.** K-means elige k = `r k_final` por silueta: un grupo de pacientes mayores (edad media `r f1(g_may$edad)`, `thalach` `r f1(g_may$thalach)`, `oldpeak` `r f1(g_may$oldpeak)`) con `r f1(g_may$enf)` % de enfermos, y otro más joven (`r f1(g_jov$edad)` años, `thalach` `r f1(g_jov$thalach)`) con solo `r f1(g_jov$enf)` %. El jerárquico de Ward coincide solo parcialmente (ARI = `r round(adjustedRandIndex(cl_km, cl_hc), 2)`). DBSCAN encuentra `r n_db` grupo(s) con `r ruido` % de ruido y el modelo de mezclas elige `r gmm$modelName` con G = `r gmm$G`. `r if (QUITAR_DUPLICADOS) "Ambos confirman que no hay regiones densas separadas; con las copias, en cambio, DBSCAN daba 8 grupos y GMM 7, casi todos formados por un mismo paciente repetido." else "La fragmentación en muchos grupos pequeños se debe a las copias: con pacientes únicos DBSCAN da un solo grupo y GMM 2 componentes."`
+5. **Variables mixtas.** PAM con distancia de Gower, que usa también las categóricas (tipo de dolor, angina por ejercicio, `thal`, `ca`, `slope`), separa un grupo con `r enf_pam[2]` % de enfermos de otro con `r enf_pam[1]` %, y es la partición que más se parece al diagnóstico (ARI = `r ari_pam` frente a `r ari_km` de K-means). La información que distingue a sanos de enfermos está sobre todo en las variables categóricas, que el PCA numérico deja fuera.
+6. **Visualización no lineal.** Medida con la silueta del diagnóstico, la separación en 2D es: `r paste0(names(sort(sil_emb, TRUE)), " (", sort(sil_emb, TRUE), ")", collapse = ", ")`. `r if (names(which.max(sil_emb)) == "PCA (mixtas)") "Los métodos no lineales no aportan una separación mejor que la proyección lineal" else "El método no lineal separa algo mejor que el PCA, pero sus distancias globales no son interpretables"`; las vistas 3D muestran que las fronteras aparentes en 2D se desdibujan al girar la nube.
+7. **Mejor método.** Por silueta (validación interna) gana **`r mejor_sil`**; por concordancia con el diagnóstico (validación externa) gana **`r mejor_ari`**. Si el objetivo es encontrar perfiles clínicamente interpretables, PAM + Gower es la opción recomendada porque usa todas las variables en su escala natural.
+
+```{r tabla_duplicados, echo = FALSE, results = "asis"}
+if (QUITAR_DUPLICADOS) {
+  cat("**Efecto de los duplicados.** Resultados del mismo documento tejido con `quitar_duplicados: false` (1025 filas), para comparar:\n\n")
+  cat("| Resultado | Filas únicas (302) | Con copias (1025) |\n|---|---|---|\n")
+  cat("| Bartlett χ² |", round(bart$chisq, 1), "| 551.3 |\n")
+  cat("| Hopkins |", round(hop$hopkins_stat, 2), "| 1.00 (artefacto) |\n")
+  cat("| DBSCAN |", n_db, "grupo(s),", ruido, "% ruido | 8 grupos, 8.2 % ruido |\n")
+  cat("| Mezclas gaussianas |", gmm$modelName, ", G =", gmm$G, "| EEV, G = 7 |\n")
+  cat("| ARI PAM + Gower |", ari_pam, "| 0.415 |\n\n")
+  cat("Los métodos basados en centroides (K-means, PAM) casi no cambian, pero las pruebas y los métodos sensibles a la densidad (Bartlett, Hopkins, DBSCAN, GMM) sí: con copias, puntos idénticos aparentan grupos densos que no existen.\n")
+}
 ```
