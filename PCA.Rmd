@@ -56,7 +56,7 @@ library(ggcorrplot)
 library(psych)
 
 #Ruta
-heart<-read.csv("C:/Users/natau/Downloads/heart - heart.csv")
+heart<-read.csv(Proyecto_reduc_dim\heart - heart.csv)
 
 #Analisis exploratorio express
 
