@@ -30,10 +30,10 @@ knitr::opts_chunk$set(
 2. Análisis exploratorio (EDA)
 3. Imputación de faltantes y escalamiento
 4. Idoneidad para PCA (correlaciones, KMO, Bartlett)
-5. Componentes principales (variables numéricas) + variables mixtas con dummies
-6. Clustering: tendencia, K-means, jerárquico, DBSCAN, mezclas gaussianas, Gower + PAM
-7. Reducción de dimensión no lineal: t-SNE y UMAP
-8. Comparación de métodos y conclusiones
+5. Análisis de Componentes Principales (PCA): numéricas (`tidymodels` + `FactoMineR`/`factoextra`) y mixtas (`PCAmixdata` + `FAMD`)
+6. t-SNE (`Rtsne`): numéricas y mixtas (base 2D/3D, exploración de `perplexity` y `eta`, modelo final)
+7. UMAP (`uwot` + `embed`): numéricas y mixtas (base 2D/3D, exploración de `n_neighbors` y `min_dist`, modelo final)
+8. Comparación global y síntesis de conclusiones
 
 > **Visualizaciones 3D.** Todas las gráficas 3D están hechas con `plotly`: al tejer (*Knit*) a HTML, o al correr el chunk en RStudio (panel *Viewer*), se pueden **rotar** (arrastrar con el mouse), hacer **zoom** (rueda) y desplazar (clic derecho / *pan*). Al pasar el cursor sobre un punto se ve el paciente, su diagnóstico y su grupo; haciendo clic en la leyenda se ocultan o muestran grupos.
 
@@ -367,724 +367,1026 @@ heart3 |> glimpse()
 
 ## 5. Análisis de Componentes Principales (PCA)
 
-### 5.1 PCA con las variables numéricas
+**Marco teórico (ComponentesPrincipales.pdf).** Introducido por Harold Hotelling (1933) a partir de los ajustes ortogonales de Karl Pearson (1901), PCA busca resumir $p$ variables originales en $q \ll p$ combinaciones lineales no correlacionadas llamadas **componentes principales**:
 
-Se trabaja con la matriz de correlación (datos estandarizados). Las componentes son combinaciones lineales no correlacionadas, ordenadas por la varianza que explican. **No se usa `target`.**
+$$Z_j = a_j'\mathbf{X} = a_{j1}X_1 + a_{j2}X_2 + \cdots + a_{jp}X_p, \quad j = 1, \dots, p, \quad \|a_j\| = 1$$
 
-```{r pca}
+Al maximizar $\mathbb{V}(Z_j) = a_j'\Sigma a_j$ sujeta a ortonormalidad ($a_j'a_j = 1$ y $a_i'a_j = 0$ para $i \neq j$) mediante multiplicadores de Lagrange, la solución satisface $\Sigma a_j = \lambda_j a_j$: cada vector de cargas $a_j$ es un **eigenvector** de la matriz de covarianza $\Sigma$ (o de la matriz de correlación $R$ cuando las variables tienen escalas distintas, equivalente a estandarizar en puntajes $z$) y su varianza es el **eigenvalor** $\lambda_j$. Sus propiedades clave son:
+
+* **Conservación de la variabilidad total:** $\text{traza}(\Sigma) = \sum_{i=1}^p \mathbb{V}(X_i) = \sum_{j=1}^p \lambda_j = \sum_{j=1}^p \mathbb{V}(Z_j)$, y $\text{Cov}(Z_i, Z_j) = 0$.
+* **Proporción de varianza explicada:** la componente $i$ explica $\lambda_i / \sum_{k=1}^p \lambda_k$, y bajo matriz de correlación $a_{ij}^* = \sqrt{\lambda_i}\,a_{ij}$ mide la correlación entre la variable $j$ y la componente $i$.
+* **Criterios de retención:** (i) porcentaje acumulado requerido ($\ge 70\%\text{–}80\%$), (ii) criterio de **Kaiser** ($\lambda > 1$, válido para matriz de correlación) y (iii) **gráfica de codo (*scree plot*)**.
+* **Variables mixtas:** cuando coexisten variables continuas y categóricas, tratarlas como continuas reduce artificialmente las correlaciones y crear variables *dummy* aumenta la dimensión y diluye la varianza explicada por componente; por ello comparamos el PCA puramente numérico (`tidymodels` + `FactoMineR`) frente a métodos específicos para datos mixtos (`PCAmixdata` y `FAMD`).
+
+```{r librerias_red}
+library(tidymodels)
+library(embed)
+library(tidytext)
+library(FactoMineR)
 library(factoextra)
-
-set.seed(2026)
-pca_num <- prcomp(heart3[, vars_num], center = TRUE, scale. = TRUE)
-summary(pca_num)
-
-eig_num <- get_eigenvalue(pca_num)   # eigenvalores, % varianza y % acumulado
-eig_num
-```
-
-**¿Cuántas componentes retener?** Tres criterios habituales: (i) *scree plot* (codo), (ii) criterio de Kaiser (eigenvalor > 1, válido para la matriz de correlación) y (iii) varianza acumulada (≥ 70 %).
-
-```{r retener}
-fviz_eig(pca_num, addlabels = TRUE, ncp = length(vars_num),
-         barfill = "#B53389", barcolor = "#B53389") +
-  labs(title = "Scree plot: % de varianza explicada", x = "Componente", y = "% de varianza")
-
-fviz_eig(pca_num, choice = "eigenvalue", addlabels = TRUE, ncp = length(vars_num),
-         barfill = "#F25E52", barcolor = "#F25E52") +
-  geom_hline(yintercept = 1, linetype = "dashed", color = "darkblue") +
-  labs(title = "Eigenvalores (línea punteada: criterio de Kaiser)", x = "Componente", y = "Eigenvalor")
-
-ev  <- eig_num$eigenvalue
-cum <- eig_num$cumulative.variance.percent
-q_kaiser <- sum(ev > 1)
-q_70     <- which(cum >= 70)[1]
-
-# Número de componentes que se usarán de aquí en adelante (mínimo 2 para poder graficar)
-q <- max(2, q_70)
-
-cat("Kaiser (eigenvalor > 1):", q_kaiser, "componente(s)\n")
-cat("Varianza acumulada >= 70%:", q_70, "componente(s)\n")
-cat("Se retienen q =", q, "componentes, que explican", round(cum[q], 1), "% de la varianza\n")
-```
-
-### 5.2 Interpretación de las componentes: cargas y contribuciones
-
-```{r cargas}
-round(pca_num$rotation, 3)   # cargas (vectores propios)
-
-carga_df <- as.data.frame(pca_num$rotation) |>
-  tibble::rownames_to_column("variable") |>
-  pivot_longer(-variable, names_to = "PC", values_to = "carga")
-
-carga_df |>
-  filter(PC %in% paste0("PC", 1:min(3, length(vars_num)))) |>
-  ggplot(aes(x = carga, y = variable, fill = carga > 0)) +
-  geom_col(show.legend = FALSE) +
-  facet_wrap(~PC, nrow = 1) +
-  scale_fill_manual(values = c("#b6dfe2", "#0A537D")) +
-  labs(title = "Cargas de las primeras componentes", x = "Carga", y = NULL) +
-  theme_minimal()
-
-fviz_contrib(pca_num, choice = "var", axes = 1, fill = "#0A537D", color = "#0A537D")
-fviz_contrib(pca_num, choice = "var", axes = 2, fill = "#0A537D", color = "#0A537D")
-
-fviz_pca_var(pca_num, col.var = "contrib",
-             gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"),
-             repel = TRUE, title = "Círculo de correlaciones (PC1 vs PC2)")
-```
-
-**Verificación con `recipes`**: `step_pca()` debe reproducir los mismos porcentajes de varianza.
-
-```{r pca_recipes}
-pca_rec <- recipe(~ ., data = heart3) |>
-  update_role(target, new_role = "id") |>
-  step_pca(all_numeric_predictors(), id = "pca") |>
-  prep()
-
-tidy(pca_rec, id = "pca", type = "variance") |>
-  filter(terms %in% c("percent variance", "cumulative percent variance")) |>
-  pivot_wider(id_cols = component, names_from = terms, values_from = value)
-```
-
-### 5.3 Puntajes (scores), biplot y relación con `target`
-
-```{r scores}
-colores_target <- c(Sano = "#2E86AB", Enfermo = "#CC0033")
-
-scores <- as.data.frame(pca_num$x)
-scores$target <- heart3$target
-
-lab_pc1 <- paste0("PC1 (", round(eig_num$variance.percent[1], 1), "%)")
-lab_pc2 <- paste0("PC2 (", round(eig_num$variance.percent[2], 1), "%)")
-lab_pc3 <- paste0("PC3 (", round(eig_num$variance.percent[3], 1), "%)")
-VE2 <- paste0("Varianza explicada por 2 componentes: ", round(cum[2], 1), "%")
-
-# Puntajes sin colorear y coloreados por target (solo como interpretación a posteriori)
-ggplot(scores, aes(PC1, PC2)) +
-  geom_point(colour = "#B53389", alpha = .6, size = 2) +
-  labs(x = lab_pc1, y = lab_pc2, title = "Heart: componentes principales", subtitle = VE2) +
-  theme_minimal()
-
-ggplot(scores, aes(PC1, PC2, color = target)) +
-  geom_point(alpha = .6, size = 2) +
-  stat_ellipse(level = .95) +
-  scale_color_manual(values = colores_target) +
-  labs(x = lab_pc1, y = lab_pc2, color = NULL,
-       title = "Heart: componentes principales por diagnóstico", subtitle = VE2) +
-  theme_minimal()
-
-fviz_pca_biplot(pca_num, geom.ind = "point", pointsize = 1.8, alpha.ind = .6,
-                col.ind = heart3$target, palette = unname(colores_target),
-                addEllipses = TRUE, ellipse.level = 0.95,
-                col.var = "black", repel = TRUE, legend.title = "Diagnóstico",
-                title = "Biplot")
-```
-
-```{r wilcoxon}
-# ¿Las componentes se relacionan con el diagnóstico? (prueba de Wilcoxon por componente)
-scores |>
-  select(starts_with("PC"), target) |>
-  pivot_longer(-target, names_to = "PC", values_to = "valor") |>
-  ggplot(aes(target, valor, fill = target)) +
-  geom_boxplot(show.legend = FALSE) +
-  facet_wrap(~PC, scales = "free_y", nrow = 1) +
-  scale_fill_manual(values = colores_target) +
-  labs(x = NULL, y = "Puntaje", title = "Puntajes por componente según diagnóstico") +
-  theme_minimal()
-
-p_wilcox <- sapply(paste0("PC", 1:length(vars_num)),
-                   function(pc) wilcox.test(scores[[pc]] ~ scores$target)$p.value)
-round(p_wilcox, 4)
-```
-
-### 5.4 Vistas 3D interactivas (PC1, PC2, PC3)
-
-Se define una función auxiliar que dibuja cualquier agrupación sobre las tres primeras componentes con `plotly`. **Arrastra con el mouse para rotar**, usa la rueda para hacer zoom y haz clic en la leyenda para ocultar/mostrar grupos.
-
-```{r funcion_3d}
-# Paleta tipo ggplot para cualquier número de grupos; "Ruido" (DBSCAN) en gris
-paleta_grupos <- function(niveles) {
-  pal <- setNames(scales::hue_pal()(length(niveles)), niveles)
-  if ("Ruido" %in% niveles) pal["Ruido"] <- "grey60"
-  pal
-}
-
-graf_3d <- function(df, x, y, z, grupo, titulo,
-                    colores = NULL, leyenda = "Grupo",
-                    ejes = c("Dim 1", "Dim 2", "Dim 3"), tam = 3) {
-  grupo <- factor(grupo)
-  if (is.null(colores)) colores <- paleta_grupos(levels(grupo))
-  info  <- paste0("Paciente: ", seq_len(nrow(df)),
-                  "<br>Diagnóstico: ", heart3$target,
-                  "<br>", leyenda, ": ", grupo)
-  plot_ly(x = df[[x]], y = df[[y]], z = df[[z]],
-          color = grupo, colors = colores,
-          type = "scatter3d", mode = "markers",
-          marker = list(size = tam, opacity = 0.75),
-          text = info, hoverinfo = "text") |>
-    layout(title = list(text = titulo),
-           legend = list(title = list(text = leyenda), itemsizing = "constant"),
-           scene = list(xaxis = list(title = ejes[1]),
-                        yaxis = list(title = ejes[2]),
-                        zaxis = list(title = ejes[3]),
-                        aspectmode = "cube"))
-}
-
-# Atajo para el espacio de las 3 primeras componentes
-graf_pc3d <- function(grupo, titulo, ...) {
-  graf_3d(scores, "PC1", "PC2", "PC3", grupo, titulo,
-          ejes = c(lab_pc1, lab_pc2, lab_pc3), ...)
-}
-```
-
-```{r pca_3d_target}
-graf_pc3d(scores$target, "Heart: primeras 3 componentes por diagnóstico",
-          colores = colores_target, leyenda = "Diagnóstico")
-```
-
-**Biplot 3D.** Los puntos son los pacientes y las flechas las cargas de cada variable (escaladas para que se vean junto a los puntajes).
-
-```{r biplot_3d}
-esc <- 0.8 * max(abs(as.matrix(scores[, 1:3]))) / max(abs(pca_num$rotation[, 1:3]))
-cargas3 <- as.data.frame(pca_num$rotation[, 1:3] * esc) |>
-  tibble::rownames_to_column("variable")
-
-p_bi <- graf_pc3d(scores$target, "Biplot 3D (PC1, PC2, PC3)",
-                  colores = colores_target, leyenda = "Diagnóstico", tam = 2.5)
-for (i in seq_len(nrow(cargas3))) {
-  p_bi <- p_bi |>
-    add_trace(x = c(0, cargas3$PC1[i]), y = c(0, cargas3$PC2[i]), z = c(0, cargas3$PC3[i]),
-              type = "scatter3d", mode = "lines+text",
-              line = list(color = "black", width = 6),
-              text = c("", cargas3$variable[i]), textposition = "top center",
-              textfont = list(size = 13, color = "black"),
-              hoverinfo = "text", hovertext = cargas3$variable[i],
-              showlegend = FALSE, inherit = FALSE)
-}
-p_bi
-```
-
-### 5.5 Propiedades según la teoría
-
-* Las componentes **preservan distancias**: con todas las componentes la distancia entre pacientes es idéntica a la original; con solo `q` se aproxima.
-* PCA también sirve para **detectar atípicos**: la distancia de Mahalanobis en el espacio de componentes (T² de Hotelling) se compara con una χ² de `q` grados de libertad.
-
-```{r propiedades}
-d_orig <- dist(heart3[, vars_num])
-d_pcq  <- dist(scores[, paste0("PC", 1:q)])
-cat("Correlación entre distancias originales y distancias con q =", q, "componentes:",
-    round(cor(as.numeric(d_orig), as.numeric(d_pcq)), 4), "\n")
-
-# Atípicos multivariados en el espacio de las q componentes
-t2 <- rowSums(sweep(as.matrix(scores[, paste0("PC", 1:q)])^2, 2, pca_num$sdev[1:q]^2, "/"))
-umbral <- qchisq(0.975, df = q)
-scores$atipico <- t2 > umbral
-cat("Pacientes marcados como atípicos (T2 >", round(umbral, 2), "):", sum(scores$atipico), "\n")
-
-ggplot(scores, aes(PC1, PC2, color = atipico)) +
-  geom_point(alpha = .7, size = 2) +
-  scale_color_manual(values = c("grey60", "red")) +
-  labs(x = lab_pc1, y = lab_pc2, color = "Atípico", title = "Atípicos multivariados en el plano PC1-PC2") +
-  theme_minimal()
-```
-
-Los atípicos se ven mejor en 3D, porque el T² se calcula con las `q` componentes:
-
-```{r atipicos_3d}
-graf_pc3d(ifelse(scores$atipico, "Atípico", "Normal"),
-          "Atípicos multivariados (T² de Hotelling) en 3D",
-          colores = c(Normal = "grey65", "Atípico" = "red"), leyenda = "T²")
-```
-
-### 5.6 PCA incluyendo las variables categóricas (dummies)
-
-Con variables nominales u ordinales una opción es construir dummies, a costa de **aumentar la dimensión** y, por tanto, de explicar menos varianza con pocas componentes. Aquí se construye la matriz con las 13 variables (numéricas escaladas + dummies estandarizadas) para compararla con el PCA numérico. Esta matriz `X_all` se usa también para t-SNE y UMAP.
-
-```{r pca_mixto}
-X_all <- recipe(target ~ ., data = heart3) |>
-  step_dummy(all_nominal_predictors()) |>
-  step_zv(all_predictors()) |>
-  step_normalize(all_predictors()) |>
-  prep() |>
-  bake(new_data = NULL) |>
-  select(-target)
-
-cat("Dimensión de X_all:", nrow(X_all), "x", ncol(X_all), "\n")
-
-pca_all <- prcomp(X_all, center = TRUE, scale. = TRUE)
-eig_all <- get_eigenvalue(pca_all)
-head(eig_all, 8)
-
-fviz_eig(pca_all, addlabels = TRUE, ncp = 10, barfill = "#0A537D", barcolor = "#0A537D") +
-  labs(title = "Scree plot con variables mixtas (dummies)", x = "Componente", y = "% de varianza")
-
-cat("Componentes para llegar a >= 70% de varianza -> solo numéricas:", which(cum >= 70)[1],
-    "| con dummies:", which(eig_all$cumulative.variance.percent >= 70)[1], "\n")
-
-as.data.frame(pca_all$x[, 1:2]) |>
-  mutate(target = heart3$target) |>
-  ggplot(aes(PC1, PC2, color = target)) +
-  geom_point(alpha = .6, size = 2) +
-  scale_color_manual(values = colores_target) +
-  labs(title = "PCA con variables mixtas: PC1 vs PC2", color = NULL) +
-  theme_minimal()
-
-fviz_pca_var(pca_all, col.var = "contrib", select.var = list(contrib = 12),
-             gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"), repel = TRUE,
-             title = "Variables con mayor contribución (PC1 vs PC2)")
-```
-
-```{r pca_mixto_3d}
-scores_all <- as.data.frame(pca_all$x[, 1:3])
-graf_3d(scores_all, "PC1", "PC2", "PC3", heart3$target,
-        "PCA con variables mixtas (dummies): 3 primeras componentes",
-        colores = colores_target, leyenda = "Diagnóstico",
-        ejes = paste0("PC", 1:3, " (", round(eig_all$variance.percent[1:3], 1), "%)"))
-```
-
-## 6. Clustering (agrupamiento)
-
-Se agrupan los pacientes **sin usar `target`**. Los métodos basados en distancia trabajan sobre los puntajes de las primeras `q` componentes (PCA como paso de preprocesamiento: reduce ruido y evita redundancia entre variables correlacionadas). Más adelante se hace una variante con las variables originales mixtas (Gower + PAM).
-
-### 6.1 Tendencia de agrupamiento (estadístico de Hopkins)
-
-Valores cercanos a 1 indican estructura de grupos; cerca de 0.5, datos como uniformes (sin grupos naturales).
-
-```{r hopkins}
-library(cluster)
-
-set.seed(2026)
-Z   <- as.matrix(scores[, paste0("PC", 1:q)])   # datos a agrupar
-d_Z <- dist(Z)
-
-# Hopkins con la fórmula corregida (Wright, 2022), calculada a mano para que el
-# resultado no dependa de la versión de factoextra (que cambió la fórmula):
-#   H = sum(u^d) / (sum(u^d) + sum(w^d))
-#   u = distancia de un punto uniforme (en el rango de los datos) a su dato más cercano
-#   w = distancia de un dato muestreado a su vecino más cercano (sin contarse a sí mismo)
-hopkins <- function(X, m = ceiling(0.1 * nrow(X)), reps = 100) {
-  d <- ncol(X)
-  replicate(reps, {
-    idx  <- sample(nrow(X), m)
-    unif <- apply(X, 2, function(v) runif(m, min(v), max(v)))
-    u <- dbscan::kNN(X, k = 1, query = unif)$dist[, 1]
-    w <- dbscan::kNN(X, k = 1)$dist[idx, 1]
-    sum(u^d) / (sum(u^d) + sum(w^d))
-  })
-}
-H <- hopkins(Z)
-hop <- list(hopkins_stat = mean(H))
-cat("Estadístico de Hopkins (promedio de 100 repeticiones):", round(hop$hopkins_stat, 3),
-    "| rango:", round(min(H), 3), "-", round(max(H), 3), "\n")
-cat("Pacientes cuyo vecino más cercano está a distancia 0 (copias exactas):",
-    sum(dbscan::kNN(Z, k = 1)$dist[, 1] == 0), "de", nrow(Z), "\n")
-```
-
-> **Ojo:** con `QUITAR_DUPLICADOS = FALSE` **todos** los pacientes tienen al menos una copia exacta, así que todas las distancias `w` valen 0 y el Hopkins sale exactamente 1, sin importar si hay grupos o no. Ese era el 1.000 del análisis original: es un artefacto de los duplicados. Solo tiene sentido interpretar el valor con filas únicas.
-
-### 6.2 K-means
-
-Minimiza la variación dentro de los grupos. Hay que fijar `k`; se evalúa con el método del codo (WSS), el coeficiente de silueta promedio y el estadístico gap.
-
-```{r kmeans_k}
-fviz_nbclust(Z, kmeans, method = "wss", k.max = 8, nstart = 25) +
-  labs(title = "Método del codo (K-means)")
-
-fviz_nbclust(Z, kmeans, method = "silhouette", k.max = 8, nstart = 25) +
-  labs(title = "Silueta promedio (K-means)")
-
-set.seed(2026)
-fviz_nbclust(Z, kmeans, method = "gap_stat", k.max = 8, nboot = 50, nstart = 25) +
-  labs(title = "Estadístico gap (K-means)")
-
-# k que maximiza la silueta promedio
-ks <- 2:8
-set.seed(2026)
-sil_km <- sapply(ks, function(k) {
-  km <- kmeans(Z, centers = k, nstart = 25)
-  mean(silhouette(km$cluster, d_Z)[, "sil_width"])
-})
-k_opt <- ks[which.max(sil_km)]
-round(setNames(sil_km, paste0("k=", ks)), 3)
-cat("k con mayor silueta:", k_opt, "\n")
-```
-
-```{r kmeans}
-# Número de grupos final (por defecto, el de mayor silueta; puedes cambiarlo si lo justificas con codo/gap)
-k_final <- k_opt
-
-set.seed(2026)
-km <- kmeans(Z, centers = k_final, nstart = 50)
-cl_km <- factor(km$cluster)
-table(cl_km)
-
-# Función auxiliar para graficar cualquier partición en el plano PC1-PC2
-graf_pc <- function(cl, titulo) {
-  scores |>
-    mutate(cluster = factor(cl)) |>
-    ggplot(aes(PC1, PC2, color = cluster)) +
-    geom_point(alpha = .7, size = 2) +
-    labs(x = lab_pc1, y = lab_pc2, color = "Grupo", title = titulo) +
-    theme_minimal()
-}
-graf_pc(cl_km, paste0("K-means con k = ", k_final))
-
-# Silueta por observación
-fviz_silhouette(silhouette(km$cluster, d_Z), print.summary = FALSE)
-```
-
-K-means en 3D, con los **centroides** marcados como diamantes negros (en el espacio de las `q` componentes):
-
-```{r kmeans_3d}
-centros <- as.data.frame(km$centers)
-graf_pc3d(cl_km, paste0("K-means con k = ", k_final, " (3D)")) |>
-  add_trace(x = centros$PC1, y = centros$PC2, z = centros$PC3,
-            type = "scatter3d", mode = "markers",
-            marker = list(size = 9, color = "black", symbol = "diamond"),
-            name = "Centroides", text = paste("Centroide", rownames(centros)),
-            hoverinfo = "text", inherit = FALSE)
-```
-
-**Perfil de los grupos de K-means** (en las variables originales, antes de escalar) y su composición por diagnóstico (`target` solo para interpretar).
-
-```{r perfil_kmeans, fig.height = 8}
-heart2 |>
-  mutate(cluster = cl_km) |>
-  group_by(cluster) |>
-  summarise(n = n(),
-            across(all_of(vars_num), \(x) round(mean(x), 1)),
-            pct_enfermo = round(100 * mean(target == "Enfermo"), 1))
-
-# Variables categóricas: % de cada categoría dentro de cada grupo
-# (se usa dplyr::count porque mclust, cargado más adelante, enmascara count())
-heart2 |>
-  mutate(cluster = cl_km) |>
-  select(cluster, all_of(vars_cat)) |>
-  mutate(across(-cluster, as.character)) |>
-  pivot_longer(-cluster, names_to = "variable", values_to = "categoria") |>
-  dplyr::count(cluster, variable, categoria) |>
-  group_by(cluster, variable) |>
-  mutate(prop = n / sum(n)) |>
-  ungroup() |>
-  ggplot(aes(cluster, categoria, fill = prop)) +
-  geom_tile(colour = "white") +
-  geom_text(aes(label = scales::percent(prop, accuracy = 1)), size = 3) +
-  facet_wrap(~variable, scales = "free_y", ncol = 3) +
-  scale_fill_gradient(low = "white", high = "#CC0033", labels = scales::percent) +
-  labs(title = "Composición categórica de cada grupo", x = "Grupo", y = NULL, fill = "% en grupo") +
-  theme_minimal()
-```
-
-### 6.3 Clustering jerárquico aglomerativo
-
-Parte de cada paciente como un grupo y fusiona los más parecidos. Hay que elegir distancia y ligadura; la **correlación cofenética** mide qué tan fiel es el dendrograma a las distancias originales.
-
-```{r jerarquico}
-metodos <- c("single", "complete", "average", "ward.D2")
-coph <- sapply(metodos, function(m) cor(d_Z, cophenetic(hclust(d_Z, method = m))))
-round(coph, 3)
-
-hc <- hclust(d_Z, method = "ward.D2")      # Ward: grupos compactos
-plot(hc, labels = FALSE, hang = -1, main = "Dendrograma (Ward.D2, distancia euclidiana)", xlab = "", sub = "")
-rect.hclust(hc, k = k_final, border = 2:(k_final + 1))
-
-cl_hc <- factor(cutree(hc, k = k_final))
-table(cl_hc)
-graf_pc(cl_hc, paste0("Jerárquico (Ward) con k = ", k_final))
-
-cat("Concordancia K-means vs jerárquico (ARI):", round(mclust::adjustedRandIndex(cl_km, cl_hc), 3), "\n")
-table(kmeans = cl_km, jerarquico = cl_hc)
-```
-
-> Ward.D2 tiene la menor correlación cofenética de las cuatro ligaduras, pero se elige porque produce grupos compactos y balanceados; *average* es más fiel a las distancias pero tiende a dejar un grupo enorme y unos pocos pacientes aislados.
-
-```{r jerarquico_3d}
-graf_pc3d(cl_hc, paste0("Jerárquico (Ward) con k = ", k_final, " (3D)"))
-```
-
-### 6.4 DBSCAN (basado en densidad)
-
-Dos parámetros: `eps` (radio de vecindad) y `minPts` (mínimo de puntos para una región densa). Los puntos que no pertenecen a ninguna región densa se etiquetan como **ruido** (grupo 0). Para elegir `eps` se grafica la distancia al `minPts`-ésimo vecino ordenada: el "codo" sugiere el valor.
-
-```{r dbscan}
-minPts <- max(2 * q, 5)                       # regla práctica: 2 x dimensión
-kd  <- dbscan::kNNdist(Z, k = minPts)
-eps <- as.numeric(quantile(kd, 0.90))         # punto de partida; ajústalo viendo el codo de la gráfica
-
-dbscan::kNNdistplot(Z, k = minPts)
-abline(h = eps, lty = 2, col = "red")
-cat("minPts =", minPts, "| eps =", round(eps, 3), "\n")
-
-db <- dbscan::dbscan(Z, eps = eps, minPts = minPts)
-table(db$cluster)                              # 0 = ruido
-cat("Porcentaje de ruido:", round(100 * mean(db$cluster == 0), 1), "%\n")
-
-cl_db <- factor(ifelse(db$cluster == 0, "Ruido", paste0("C", db$cluster)))
-graf_pc(cl_db, "DBSCAN")
-```
-
-```{r dbscan_3d}
-graf_pc3d(cl_db, "DBSCAN en 3D (gris = ruido)")
-```
-
-> **Nota:** DBSCAN funciona bien cuando hay regiones densas separadas por zonas de baja densidad. Con datos clínicos de variación continua suele encontrar un grupo grande más ruido; es un resultado válido y se reporta tal cual. Si `QUITAR_DUPLICADOS = FALSE`, los grupos muy pequeños que aparezcan suelen ser pacientes repetidos (≥ `minPts` filas idénticas ya forman una región "densa"), no subpoblaciones reales. En la vista 3D se nota: cada grupo pequeño es prácticamente un solo punto. Prueba otros `eps` / `minPts` para ver la sensibilidad.
-
-### 6.5 Mezclas gaussianas (model-based clustering)
-
-Cada grupo es una normal multivariada; los parámetros se estiman con el algoritmo EM y el modelo (número de grupos y forma de las covarianzas) se elige con **BIC**. A diferencia de K-means, entrega **probabilidades de pertenencia**.
-
-```{r gmm}
-library(mclust)
-
-set.seed(2026)
-gmm <- Mclust(Z, G = 1:8, verbose = FALSE)
-summary(gmm)
-
-plot(gmm, what = "BIC")
-
-cl_gmm <- factor(gmm$classification)
-table(cl_gmm)
-graf_pc(cl_gmm, paste0("Mezclas gaussianas: ", gmm$modelName, ", G = ", gmm$G))
-
-# Incertidumbre de la asignación (1 - probabilidad máxima de pertenencia)
-data.frame(incertidumbre = gmm$uncertainty, grupo = cl_gmm) |>
-  ggplot(aes(incertidumbre, fill = grupo)) +
-  geom_histogram(bins = 30, colour = "white") +
-  labs(title = "Incertidumbre de la clasificación (GMM)", x = "1 - P(grupo asignado)", y = "Pacientes") +
-  theme_minimal()
-```
-
-En 3D, el tamaño de cada punto crece con la **incertidumbre** de su asignación (puntos grandes = pacientes en la frontera entre componentes):
-
-```{r gmm_3d}
-graf_pc3d(cl_gmm, paste0("Mezclas gaussianas (", gmm$modelName, ", G = ", gmm$G, ") en 3D"),
-          tam = 2 + 12 * gmm$uncertainty)
-```
-
-### 6.6 Variables originales mixtas: distancia de Gower + PAM
-
-Para no depender de las dummies ni de la reducción previa, la **distancia de Gower** combina variables numéricas y categóricas, y **PAM** (K-medoides) agrupa a partir de la matriz de distancias.
-
-```{r pam}
-d_gower <- daisy(heart3 |> select(-target), metric = "gower")
-
-ks_pam <- 2:8
-sil_pam <- sapply(ks_pam, function(k) pam(d_gower, k = k, diss = TRUE)$silinfo$avg.width)
-round(setNames(sil_pam, paste0("k=", ks_pam)), 3)
-
-k_pam <- ks_pam[which.max(sil_pam)]
-pam_fit <- pam(d_gower, k = k_pam, diss = TRUE)
-cl_pam  <- factor(pam_fit$clustering)
-cat("k elegido (mayor silueta):", k_pam, "\n")
-table(cl_pam)
-graf_pc(cl_pam, paste0("PAM con distancia de Gower, k = ", k_pam, " (proyectado en PC1-PC2)"))
-```
-
-PAM se calcula con todas las variables (incluidas las categóricas), así que su vista natural es el PCA con dummies:
-
-```{r pam_3d}
-graf_3d(scores_all, "PC1", "PC2", "PC3", cl_pam,
-        paste0("PAM + Gower, k = ", k_pam, " (proyectado en el PCA con dummies)"),
-        ejes = paste0("PC", 1:3, " mixto"))
-```
-
-## 7. Reducción de dimensión no lineal: t-SNE y UMAP
-
-PCA es lineal y conserva distancias globales; **t-SNE** y **UMAP** preservan estructura local de vecindades y suelen separar mejor en 2D. Se aplican a la matriz mixta `X_all`. Las posiciones dentro de un mapa t-SNE/UMAP y las distancias entre grupos lejanos **no** son directamente interpretables; son herramientas de visualización.
-
-```{r tsne_umap}
+library(PCAmixdata)
 library(Rtsne)
 library(uwot)
+library(scattermore)
+library(data.table)
+library(patchwork)
+library(ggpubr)
+tidymodels_prefer()
 
-set.seed(2026)
-tsne <- Rtsne(as.matrix(X_all), dims = 2, perplexity = 30, pca = FALSE,
-              check_duplicates = FALSE, max_iter = 1000, verbose = FALSE, num_threads = 1)
+colores_target <- c("Sano" = "#2E86AB", "Enfermo" = "#CC0033")
 
-set.seed(2026)
-um <- umap(as.matrix(X_all), n_neighbors = 15, min_dist = 0.1, n_components = 2,
-           n_threads = 1)   # 1 hilo = resultado reproducible con set.seed
+# Conjuntos de trabajo (target NUNCA entra como predictor)
+df_num <- heart3 %>% dplyr::select(all_of(vars_num), target)
+df_mix <- heart3
 
-emb <- bind_rows(
-  tibble(metodo = "PCA (mixtas)", D1 = pca_all$x[, 1], D2 = pca_all$x[, 2]),
-  tibble(metodo = "t-SNE",        D1 = tsne$Y[, 1],    D2 = tsne$Y[, 2]),
-  tibble(metodo = "UMAP",         D1 = um[, 1],        D2 = um[, 2])
-) |>
-  mutate(target = rep(heart3$target, 3),
-         cluster_kmeans = rep(cl_km, 3),
-         cluster_pam = rep(cl_pam, 3))
+X_num <- df_num %>% dplyr::select(-target) %>% as.matrix()
 
-emb |>
-  ggplot(aes(D1, D2, color = target)) +
-  geom_point(alpha = .6, size = 1.6) +
-  facet_wrap(~metodo, scales = "free") +
+# Matriz numérica + dummies estandarizadas para t-SNE y UMAP mixtos
+mix_rec <- recipe(~ ., data = df_mix) %>%
+  update_role(target, new_role = "id") %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_normalize(all_predictors()) %>%
+  prep()
+
+df_mix_num <- bake(mix_rec, new_data = NULL)
+X_mix <- df_mix_num %>% dplyr::select(-target) %>% as.matrix()
+
+cat("Dimensión solo numéricas:", dim(X_num)[1], "x", dim(X_num)[2], "\n")
+cat("Dimensión mixtas (con dummies):", dim(X_mix)[1], "x", dim(X_mix)[2], "\n")
+```
+
+### 5.1 PCA con variables numéricas (`WDBC2026_1_1.R`)
+
+Seguimos la receta de `tidymodels` (`recipe` → `step_normalize` → `step_pca` → `prep` → `tidy` / `bake`) y la complementamos con `FactoMineR::PCA` y `factoextra`.
+
+```{r pca_num_tidymodels}
+heart_recipe <- recipe(~ ., data = df_num) %>%
+  update_role(target, new_role = "id") %>%
+  step_normalize(all_predictors()) %>%
+  step_pca(all_predictors(), id = "pca")
+
+heart_pca <- prep(heart_recipe)
+heart_pca
+
+pca_loading   <- tidy(heart_pca, id = "pca")
+pca_scores    <- bake(heart_pca, new_data = NULL)
+pca_variances <- tidy(heart_pca, id = "pca", type = "variance")
+
+pca_eig <- pca_variances %>%
+  dplyr::filter(terms == "variance") %>%
+  dplyr::select(component, eigenvalue = value)
+
+pca_var_percent <- pca_variances %>%
+  dplyr::filter(terms == "percent variance") %>%
+  dplyr::select(component, percent = value)
+
+pca_var_cum <- pca_variances %>%
+  dplyr::filter(terms == "cumulative percent variance") %>%
+  dplyr::select(component, cumulative = value)
+
+tabla_pca_num <- pca_eig %>%
+  left_join(pca_var_percent, by = "component") %>%
+  left_join(pca_var_cum, by = "component") %>%
+  mutate(across(c(eigenvalue, percent, cumulative), ~ round(.x, 3)))
+
+tabla_pca_num
+
+q_kaiser <- sum(pca_eig$eigenvalue > 1)
+q_70     <- which(pca_var_cum$cumulative >= 70)[1]
+cat("Kaiser (eigenvalor > 1):", q_kaiser, "componente(s)\n")
+cat("Varianza acumulada >= 70%:", q_70, "componente(s)\n")
+```
+
+```{r pca_num_scree}
+heart_pca %>%
+  tidy(id = "pca", type = "variance") %>%
+  dplyr::filter(terms == "percent variance") %>%
+  ggplot(aes(x = component, y = value)) +
+  geom_col(fill = "#B53389") +
+  geom_point(size = 3) +
+  geom_line(color = "darkblue", linewidth = 1.1) +
+  labs(x = "PC", y = "% de varianza", title = "Scree plot: % de varianza explicada (numéricas)")
+
+heart_pca %>%
+  tidy(id = "pca", type = "variance") %>%
+  dplyr::filter(terms == "cumulative percent variance") %>%
+  ggplot(aes(x = component, y = value)) +
+  geom_col(fill = "#F25E52") +
+  geom_point(size = 3) +
+  geom_line(color = "darkblue", linewidth = 1.1) +
+  geom_hline(yintercept = 70, linetype = "dashed", color = "grey30") +
+  labs(x = "PC", y = "% acumulado de varianza", title = "Scree plot acumulado (numéricas)")
+```
+
+```{r pca_num_scores}
+variance_exp <- pca_var_percent$percent
+VE_num <- paste("Varianza explicada por dos componentes:",
+                round(variance_exp[1] + variance_exp[2], 2), "%")
+
+pca_scores %>%
+  ggplot(aes(x = PC1, y = PC2)) +
+  geom_point(colour = "#B53389", size = 2, alpha = 0.8) +
+  labs(x = paste0("PC1: ", round(variance_exp[1], 2), "%"),
+       y = paste0("PC2: ", round(variance_exp[2], 2), "%")) +
+  ggtitle(paste0("Heart Disease (numéricas): PCA sin etiquetas", "\n", VE_num))
+
+pca_scores %>%
+  ggplot(aes(x = PC1, y = PC2, color = target)) +
+  geom_point(size = 2, alpha = 0.8) +
   scale_color_manual(values = colores_target) +
-  labs(title = "Mismo conjunto de datos, tres proyecciones (color = diagnóstico)", color = NULL) +
-  theme_minimal()
-
-emb |>
-  ggplot(aes(D1, D2, color = cluster_kmeans)) +
-  geom_point(alpha = .6, size = 1.6) +
-  facet_wrap(~metodo, scales = "free") +
-  labs(title = "Mismas proyecciones coloreadas por grupo de K-means", color = "Grupo") +
-  theme_minimal()
-
-emb |>
-  ggplot(aes(D1, D2, color = cluster_pam)) +
-  geom_point(alpha = .6, size = 1.6) +
-  facet_wrap(~metodo, scales = "free") +
-  labs(title = "Mismas proyecciones coloreadas por grupo de PAM (Gower)", color = "Grupo") +
-  theme_minimal()
+  labs(x = paste0("PC1: ", round(variance_exp[1], 2), "%"),
+       y = paste0("PC2: ", round(variance_exp[2], 2), "%"),
+       color = "Diagnóstico") +
+  ggtitle(paste0("Heart Disease (numéricas): Gráfica de componentes principales", "\n", VE_num))
 ```
 
-```{r tsne_sens}
-# ¿Qué tanto separa cada proyección a los diagnósticos? (silueta promedio usando target como grupo)
-emb |>
-  group_by(metodo) |>
-  summarise(silueta_target = mean(silhouette(as.integer(target),
-                                             dist(cbind(D1, D2)))[, "sil_width"])) |>
-  mutate(silueta_target = round(silueta_target, 3))
+```{r pca_num_cargas}
+heart_pca %>%
+  tidy(id = "pca") %>%
+  mutate(terms = tidytext::reorder_within(terms, abs(value), component)) %>%
+  ggplot(aes(abs(value), terms, fill = value > 0)) +
+  geom_col() +
+  facet_wrap(~component, scales = "free_y") +
+  tidytext::scale_y_reordered() +
+  scale_fill_manual(values = c("#b6dfe2", "#0A537D")) +
+  labs(
+    title = "Magnitud y signo de las cargas por componente",
+    x = "Valor absoluto de la carga",
+    y = NULL, fill = "¿Positiva?"
+  )
 
-# Sensibilidad a los hiperparámetros: t-SNE con otras perplejidades
-set.seed(2026)
-tsne_sens <- lapply(c(5, 30, 50), function(p) {
-  r <- Rtsne(as.matrix(X_all), perplexity = p, pca = FALSE, check_duplicates = FALSE, max_iter = 750, num_threads = 1)
-  tibble(perplexity = paste("perplexity =", p), D1 = r$Y[, 1], D2 = r$Y[, 2], target = heart3$target)
-}) |> bind_rows()
+heart_pca %>%
+  tidy(id = "pca") %>%
+  dplyr::filter(component %in% paste0("PC", 1:3)) %>%
+  mutate(component = fct_inorder(component)) %>%
+  ggplot(aes(value, terms, fill = terms)) +
+  geom_col(show.legend = FALSE) +
+  facet_wrap(~component, nrow = 1) +
+  labs(title = "Cargas en PC1, PC2 y PC3", x = "Carga", y = NULL)
+```
 
-ggplot(tsne_sens, aes(D1, D2, color = target)) +
-  geom_point(alpha = .6, size = 1.2) +
-  facet_wrap(~perplexity, scales = "free") +
+```{r pca_num_factominer}
+res.pca <- FactoMineR::PCA(df_num %>% dplyr::select(-target), scale.unit = TRUE, graph = FALSE)
+
+fviz_pca_var(res.pca,
+             alpha.var = "contrib",
+             col.var = "contrib",
+             gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"),
+             title = "Influencia de las variables numéricas en PC1 y PC2",
+             repel = TRUE)
+
+fviz_pca_ind(res.pca,
+             col.ind = "contrib",
+             gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"),
+             label = "none",
+             title = "Distribución de los individuos en PC1 y PC2")
+
+fviz_pca_biplot(res.pca,
+                geom.ind = "point",
+                col.var = "#1B4F72",
+                col.ind = df_num$target,
+                palette = c("#2E86AB", "#CC0033"),
+                addEllipses = TRUE, ellipse.level = 0.95,
+                repel = TRUE,
+                title = "Biplot PCA (numéricas) por diagnóstico")
+```
+
+```{r pca_num_3d}
+plot_ly(pca_scores, x = ~PC1, y = ~PC2, z = ~PC3,
+        color = ~target, colors = c("#2E86AB", "#CC0033"),
+        type = "scatter3d", mode = "markers",
+        marker = list(size = 4, opacity = 0.8)) %>%
+  plotly::layout(
+    title = "PCA 3D (variables numéricas)",
+    scene = list(xaxis = list(title = "PC1"),
+                 yaxis = list(title = "PC2"),
+                 zaxis = list(title = "PC3"))
+  )
+
+pca_scores %>%
+  dplyr::select(target, PC1, PC2, PC3) %>%
+  pivot_longer(-target, names_to = "Componente", values_to = "Score") %>%
+  ggplot(aes(x = target, y = Score, fill = target)) +
+  geom_boxplot(alpha = 0.8, show.legend = FALSE) +
+  facet_wrap(~Componente, scales = "free_y") +
+  scale_fill_manual(values = colores_target) +
+  labs(title = "Distribución de PC1, PC2 y PC3 por diagnóstico", x = NULL)
+```
+
+> **Conclusión 5.1 (para completar):**
+>
+> * *Cuántas componentes retener (Kaiser, scree y $\ge 70\%$):* ...
+> * *Qué variables dominan PC1, PC2 y PC3 (cargas y biplot):* ...
+> * *Separación visual entre `Sano` y `Enfermo` en 2D y 3D:* ...
+
+### 5.2 PCA con todas las variables: numéricas y categóricas (`PalmerPenguinsPCAmixed.R`)
+
+Se aplican **PCAmix** (`PCAmixdata`) y **FAMD** (*Factor Analysis of Mixed Data*, `FactoMineR`), diseñados para combinar variables cuantitativas y cualitativas sin distorsionar las correlaciones.
+
+```{r pca_mix_pcamix}
+split <- splitmix(df_mix %>% dplyr::select(-target))
+X1 <- split$X.quanti
+X2 <- split$X.quali
+
+res.pcamix <- PCAmix(X.quanti = X1, X.quali = X2, rename.level = TRUE, graph = FALSE)
+
+round(res.pcamix$eig, 3)
+round(res.pcamix$sqload, 3)
+
+par(mfrow = c(2, 2))
+plot(res.pcamix, choice = "ind", coloring.ind = X2, label = FALSE,
+     posleg = "bottomright", main = "Observations")
+plot(res.pcamix, choice = "levels", xlim = c(-2, 2.5), main = "Levels")
+plot(res.pcamix, choice = "cor", main = "Numerical variables")
+plot(res.pcamix, choice = "sqload", coloring.var = TRUE, leg = TRUE,
+     posleg = "topright", main = "All variables")
+par(mfrow = c(1, 1))
+
+var_exp_mix <- res.pcamix$eig[, 1] / sum(res.pcamix$eig[, 1]) * 100
+VE_mix <- paste("Varianza explicada por dos dimensiones:",
+                round(var_exp_mix[[1]] + var_exp_mix[[2]], 2), "%")
+
+pcamix_data <- data.frame(res.pcamix$scores, target = df_mix$target)
+
+pcamix_data %>%
+  ggplot(aes(x = dim.1, y = dim.2, color = target)) +
+  geom_point(size = 2, alpha = 0.8) +
   scale_color_manual(values = colores_target) +
-  labs(title = "t-SNE: sensibilidad a la perplejidad", color = NULL) +
-  theme_minimal()
+  labs(x = paste0("Dim 1: ", round(var_exp_mix[[1]], 2), "%"),
+       y = paste0("Dim 2: ", round(var_exp_mix[[2]], 2), "%"),
+       color = "Diagnóstico") +
+  ggtitle(paste0("Heart Disease (PCAmixdata): Dimensiones principales", "\n", VE_mix))
 ```
 
-### 7.1 t-SNE y UMAP en 3D
+```{r pca_mix_famd}
+res.famd <- FAMD(df_mix %>% dplyr::select(-target), graph = FALSE)
 
-Se recalculan ambos métodos con **3 dimensiones** de salida para explorarlos rotando:
+eig_famd <- get_eigenvalue(res.famd)
+round(eig_famd, 3)
 
-```{r tsne_umap_3d}
-set.seed(2026)
-tsne3 <- Rtsne(as.matrix(X_all), dims = 3, perplexity = 30, pca = FALSE,
-               check_duplicates = FALSE, max_iter = 1000, verbose = FALSE, num_threads = 1)
-set.seed(2026)
-um3 <- umap(as.matrix(X_all), n_neighbors = 15, min_dist = 0.1, n_components = 3, n_threads = 1)
+fviz_screeplot(res.famd, addlabels = TRUE) +
+  labs(title = "FAMD: % de varianza explicada por dimensión")
 
-emb3_tsne <- setNames(as.data.frame(tsne3$Y), c("D1", "D2", "D3"))
-emb3_umap <- setNames(as.data.frame(um3),     c("D1", "D2", "D3"))
+fviz_famd_var(res.famd, repel = TRUE, title = "FAMD: Todas las variables")
+fviz_contrib(res.famd, "var", axes = 1, title = "FAMD: Contribución de variables a Dim 1")
+fviz_contrib(res.famd, "var", axes = 2, title = "FAMD: Contribución de variables a Dim 2")
+
+fviz_famd_var(res.famd, "quanti.var", col.var = "contrib",
+              gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"),
+              repel = TRUE, title = "FAMD: Variables cuantitativas")
+
+fviz_famd_var(res.famd, "quali.var", col.var = "contrib",
+              gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"),
+              repel = TRUE, title = "FAMD: Categorías cualitativas")
+
+famd_df <- data.frame(res.famd$ind$coord[, 1:3], target = df_mix$target)
+
+ggscatter(famd_df, x = "Dim.1", y = "Dim.2",
+          color = "target", palette = c("#2E86AB", "#CC0033"),
+          size = 1.8, alpha = 0.75,
+          ellipse = TRUE, ellipse.type = "norm") +
+  labs(title = "FAMD: Individuos en Dim 1 y Dim 2 por diagnóstico", color = "Diagnóstico")
 ```
 
-```{r tsne_3d_target}
-graf_3d(emb3_tsne, "D1", "D2", "D3", heart3$target, "t-SNE 3D (color = diagnóstico)",
-        colores = colores_target, leyenda = "Diagnóstico", ejes = c("t-SNE 1", "t-SNE 2", "t-SNE 3"))
+```{r pca_mix_famd_3d}
+plot_ly(famd_df, x = ~Dim.1, y = ~Dim.2, z = ~Dim.3,
+        color = ~target, colors = c("#2E86AB", "#CC0033"),
+        type = "scatter3d", mode = "markers",
+        marker = list(size = 4, opacity = 0.8)) %>%
+  plotly::layout(
+    title = "FAMD 3D (todas las variables)",
+    scene = list(xaxis = list(title = "Dim 1"),
+                 yaxis = list(title = "Dim 2"),
+                 zaxis = list(title = "Dim 3"))
+  )
 ```
 
-```{r umap_3d_target}
-graf_3d(emb3_umap, "D1", "D2", "D3", heart3$target, "UMAP 3D (color = diagnóstico)",
-        colores = colores_target, leyenda = "Diagnóstico", ejes = c("UMAP 1", "UMAP 2", "UMAP 3"))
-```
+> **Conclusión 5.2 (para completar):**
+>
+> * *Qué variables (numéricas y categóricas) aportan más en Dim 1 y Dim 2 de PCAmix/FAMD:* ...
+> * *Qué cambia frente al PCA solo numérico (varianza explicada y separación de `Sano` vs `Enfermo`):* ...
 
-```{r umap_3d_pam}
-graf_3d(emb3_umap, "D1", "D2", "D3", cl_pam, paste0("UMAP 3D (color = PAM + Gower, k = ", k_pam, ")"),
-        ejes = c("UMAP 1", "UMAP 2", "UMAP 3"))
-```
+---
 
-```{r umap_3d_kmeans}
-graf_3d(emb3_umap, "D1", "D2", "D3", cl_km, paste0("UMAP 3D (color = K-means, k = ", k_final, ")"),
-        ejes = c("UMAP 1", "UMAP 2", "UMAP 3"))
-```
+## 6. t-SNE (`Rtsne`)
 
-## 8. Comparación de métodos y conclusiones
+**Marco teórico (t_SNE.pdf).** Propuesto originalmente como SNE por Hinton & Roweis (2002) y reformulado como **t-SNE** (*t-Distributed Stochastic Neighbor Embedding*) por van der Maaten & Hinton (2008), es un algoritmo **no lineal** pensado para visualizar datos de alta dimensión en 2D o 3D preservando vecindarios locales en un *manifold*:
 
-Validación **interna** (silueta: cohesión/separación) y **externa** (índice de Rand ajustado, ARI, contra `target`; 0 = concordancia por azar, 1 = coincidencia perfecta). En aprendizaje no supervisado no hay obligación de que los grupos coincidan con el diagnóstico: el ARI solo ayuda a interpretar.
+1. En el espacio de alta dimensión mide similitudes locales como probabilidades condicionales gaussianas:
+   $$p_{j|i} = \frac{\exp(-\|x_i - x_j\|^2 / 2\sigma_i^2)}{\sum_{k \neq i}\exp(-\|x_i - x_k\|^2 / 2\sigma_i^2)}, \quad p_{ij} = \frac{p_{j|i} + p_{i|j}}{2n}$$
+   donde el ancho de banda $\sigma_i^2$ se ajusta automáticamente para fijar la **perplejidad** (`perplexity`), equivalente al número efectivo de vecinos cercanos.
+2. En el espacio de baja dimensión usa una distribución **t-Student** (colas pesadas) para definir $q_{ij}$, evitando el amontonamiento en el centro.
+3. Minimiza la **divergencia de Kullback–Leibler** mediante descenso de gradiente controlado por la tasa de aprendizaje **`eta`** y **`max_iter`**:
+   $$C = \sum_i KL(P_i \| Q_i) = \sum_i \sum_j p_{ij} \log \frac{p_{ij}}{q_{ij}}$$
 
-```{r comparacion}
-evaluar <- function(cl, nombre, d = d_Z, ruido = 0) {
-  cl   <- as.integer(as.character(cl))
-  keep <- cl != ruido
-  dd   <- if (all(keep)) d else as.dist(as.matrix(d)[keep, keep])
-  k    <- length(unique(cl[keep]))
-  sil  <- if (k >= 2) mean(silhouette(as.integer(factor(cl[keep])), dd)[, "sil_width"]) else NA_real_
-  tibble(metodo = nombre,
-         grupos = k,
-         pct_ruido = round(100 * mean(!keep), 1),
-         silueta = round(sil, 3),
-         ARI_vs_target = round(adjustedRandIndex(cl, heart3$target), 3))
-}
+**Cuidados al interpretar t-SNE:** no es determinista (fijar `set.seed`), funciona como caja negra (los ejes no tienen cargas interpretables como en PCA), **ni el tamaño, ni la densidad, ni la distancia entre clústeres** deben leerse directamente como dispersión real de la población, y no es incremental. Como se indica en `WDBC2026_2.R`, `tsne::tsne` resulta muy lento, por lo que empleamos la implementación rápida `Rtsne::Rtsne`.
 
-comparacion <- bind_rows(
-  evaluar(cl_km,  "K-means (PCs)"),
-  evaluar(cl_hc,  "Jerárquico Ward (PCs)"),
-  evaluar(db$cluster, "DBSCAN (PCs)"),
-  evaluar(cl_gmm, "Mezclas gaussianas (PCs)"),
-  evaluar(cl_pam, "PAM + Gower (variables originales)", d = d_gower)
+### 6.1 t-SNE con variables numéricas (`WDBC2026_2.R`)
+
+```{r tsne_num_base}
+set.seed(123)
+res_tsne_num <- Rtsne::Rtsne(X_num, check_duplicates = FALSE)
+
+datos_tsne_num <- data.frame(
+  Rtsne1 = res_tsne_num$Y[, 1],
+  Rtsne2 = res_tsne_num$Y[, 2],
+  target = df_num$target
 )
-comparacion
+
+ggplot(datos_tsne_num, aes(x = Rtsne1, y = Rtsne2)) +
+  geom_point(size = 1.6, color = "darkred", alpha = 0.8) +
+  labs(title = "Heart Disease (numéricas): Rtsne base (sin etiquetas)")
+
+ggplot(datos_tsne_num, aes(x = Rtsne1, y = Rtsne2, color = target)) +
+  geom_point(size = 1.8, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  labs(title = "Heart Disease (numéricas): Rtsne base por diagnóstico", color = "Diagnóstico")
+
+ggscatter(datos_tsne_num, x = "Rtsne1", y = "Rtsne2",
+          color = "target", palette = c("#2E86AB", "#CC0033"),
+          size = 1.8, alpha = 0.75,
+          ellipse = TRUE, ellipse.type = "norm") +
+  labs(title = "Rtsne base (numéricas) con elipses", color = "Diagnóstico")
+
+datos_tsne_num %>%
+  pivot_longer(-target, names_to = "Dimension", values_to = "Valor") %>%
+  ggplot(aes(x = target, y = Valor, fill = target)) +
+  geom_boxplot(alpha = 0.8, show.legend = FALSE) +
+  facet_wrap(~Dimension, scales = "free_y") +
+  scale_fill_manual(values = colores_target) +
+  labs(title = "Distribución de Rtsne1 y Rtsne2 por diagnóstico (numéricas)", x = NULL)
 ```
 
-```{r cruces}
-# Tabla cruzada de cada partición contra el diagnóstico
-list(kmeans = cl_km, jerarquico = cl_hc, gmm = cl_gmm, pam_gower = cl_pam) |>
-  lapply(function(cl) round(100 * prop.table(table(grupo = cl, target = heart3$target), 1), 1))
+```{r tsne_num_3d}
+set.seed(123)
+res_tsne_num3 <- Rtsne::Rtsne(X_num, dims = 3, check_duplicates = FALSE)
+
+tsne_num_df3 <- data.frame(
+  tSNE1 = res_tsne_num3$Y[, 1],
+  tSNE2 = res_tsne_num3$Y[, 2],
+  tSNE3 = res_tsne_num3$Y[, 3],
+  target = df_num$target
+)
+
+hover_tsne_num <- paste(
+  "Diagnóstico:", tsne_num_df3$target,
+  "<br>Dim 1:", round(tsne_num_df3$tSNE1, 3),
+  "<br>Dim 2:", round(tsne_num_df3$tSNE2, 3),
+  "<br>Dim 3:", round(tsne_num_df3$tSNE3, 3)
+)
+
+plot_ly(
+  data = tsne_num_df3,
+  x = ~tSNE1, y = ~tSNE2, z = ~tSNE3,
+  type = "scatter3d", mode = "markers",
+  marker = list(size = 4, opacity = 0.8),
+  text = hover_tsne_num, hoverinfo = "text",
+  color = ~target, colors = c("#2E86AB", "#CC0033")
+) %>%
+  plotly::layout(
+    title = "t-SNE 3D (variables numéricas)",
+    scene = list(xaxis = list(title = "t-SNE Dimension 1"),
+                 yaxis = list(title = "t-SNE Dimension 2"),
+                 zaxis = list(title = "t-SNE Dimension 3"))
+  )
 ```
 
-```{r resumen}
-cat("RESUMEN AUTOMÁTICO\n")
-cat("- PCA numérico: q =", q, "componentes explican", round(cum[q], 1), "% de la varianza (Kaiser:", q_kaiser, ").\n")
-cat("- PCA con dummies: se necesitan", which(eig_all$cumulative.variance.percent >= 70)[1],
-    "componentes para llegar a 70% (vs", which(cum >= 70)[1], "con solo numéricas).\n")
-cat("- Hopkins:", round(hop$hopkins_stat, 3), "\n")
-cat("- K-means: k =", k_final, "| GMM: G =", gmm$G, "(", gmm$modelName, ") | PAM-Gower: k =", k_pam, "\n")
-cat("- DBSCAN: ", length(setdiff(unique(db$cluster), 0)), "grupo(s) y", round(100 * mean(db$cluster == 0), 1), "% de ruido\n")
+```{r tsne_num_perp}
+set.seed(123)
+perp_grid <- expand.grid(perplexity = c(10, 15, 20, 30, 50))
+
+tsne_num_perp_res <- lapply(seq_len(nrow(perp_grid)), function(i) {
+  Rtsne::Rtsne(
+    X = X_num,
+    max_iter = 500,
+    perplexity = perp_grid$perplexity[i],
+    check_duplicates = FALSE,
+    pca = FALSE
+  )
+})
+
+d_tsne_num_p <- rbindlist(lapply(seq_len(nrow(perp_grid)), function(i) {
+  data.table(
+    x = tsne_num_perp_res[[i]]$Y[, 1],
+    y = tsne_num_perp_res[[i]]$Y[, 2],
+    perplexity = perp_grid$perplexity[i],
+    group = df_num$target
+  )
+}))
+
+ggplot(d_tsne_num_p) +
+  geom_scattermore(aes(x = x, y = y, colour = group), pointsize = 2.5) +
+  scale_color_manual(values = colores_target) +
+  facet_wrap(~perplexity, labeller = label_both, scales = "free") +
+  theme_minimal() +
+  labs(title = "t-SNE (numéricas): exploración de perplexity", colour = "Diagnóstico", x = NULL, y = NULL)
 ```
 
-```{r valores_conclusiones, include = FALSE}
-mejor_sil <- comparacion$metodo[which.max(comparacion$silueta)]
-mejor_ari <- comparacion$metodo[which.max(comparacion$ARI_vs_target)]
-ari_pam   <- comparacion$ARI_vs_target[comparacion$metodo == "PAM + Gower (variables originales)"]
-ari_km    <- comparacion$ARI_vs_target[comparacion$metodo == "K-means (PCs)"]
-sil_max   <- max(comparacion$silueta, na.rm = TRUE)
+```{r tsne_num_grid, fig.height = 8}
+set.seed(123)
+Rtsne_params_num <- expand.grid(perplexity = c(10, 15, 20, 30), eta = c(10, 50, 100, 200))
 
-# Perfil de los grupos de K-means: el grupo "mayor" y el "joven"
-perfil_km <- heart2 |> mutate(cluster = cl_km) |> group_by(cluster) |>
-  summarise(edad = mean(age), thalach = mean(thalach), oldpeak = mean(oldpeak),
-            enf = 100 * mean(target == "Enfermo"))
-g_may <- perfil_km[which.max(perfil_km$edad), ]
-g_jov <- perfil_km[which.min(perfil_km$edad), ]
+Rtsne_res_num <- lapply(seq_len(nrow(Rtsne_params_num)), function(i) {
+  Rtsne::Rtsne(
+    X = X_num,
+    max_iter = 500,
+    perplexity = Rtsne_params_num$perplexity[i],
+    eta = Rtsne_params_num$eta[i],
+    check_duplicates = FALSE,
+    pca = FALSE
+  )
+})
 
-# % de enfermos en cada grupo de PAM
-enf_pam <- sort(round(100 * tapply(heart3$target == "Enfermo", cl_pam, mean)))
+d_tsne_num_grid <- rbindlist(lapply(seq_len(nrow(Rtsne_params_num)), function(i) {
+  data.table(
+    x = Rtsne_res_num[[i]]$Y[, 1],
+    y = Rtsne_res_num[[i]]$Y[, 2],
+    perplexity = Rtsne_params_num$perplexity[i],
+    eta = Rtsne_params_num$eta[i],
+    group = df_num$target
+  )
+}))
 
-n_db    <- length(setdiff(unique(db$cluster), 0))
-ruido   <- round(100 * mean(db$cluster == 0), 1)
-sil_emb <- emb |> group_by(metodo) |>
-  summarise(s = mean(silhouette(as.integer(target), dist(cbind(D1, D2)))[, "sil_width"]))
-sil_emb <- setNames(round(sil_emb$s, 2), sil_emb$metodo)
-bart    <- cortest.bartlett(cor_heart, n = nrow(heart_clean))
-f1 <- function(x) format(round(x, 1), nsmall = 1)
+ggplot(d_tsne_num_grid) +
+  geom_scattermore(aes(x = x, y = y, colour = group), pointsize = 2.5) +
+  scale_color_manual(values = colores_target) +
+  facet_wrap(eta ~ perplexity, labeller = label_both, scales = "free", ncol = 4) +
+  theme_bw() +
+  labs(title = "t-SNE (numéricas): grilla perplexity x eta", colour = "Diagnóstico", x = NULL, y = NULL)
 ```
 
-### Conclusiones
+```{r tsne_num_final}
+# Hiperparámetros elegidos a partir de la grilla (ajustar si se requiere)
+PERP_NUM_FINAL <- 30
+ETA_NUM_FINAL  <- 200
 
-*(Los números de este apartado se calculan al tejer el documento; versión: `r if (QUITAR_DUPLICADOS) 'solo filas únicas' else 'con las 1025 filas'`.)*
+set.seed(123)
+res_tsne_num_final <- Rtsne::Rtsne(
+  X = X_num,
+  max_iter = 500,
+  perplexity = PERP_NUM_FINAL,
+  eta = ETA_NUM_FINAL,
+  check_duplicates = FALSE,
+  pca = FALSE
+)
 
-1. **Datos.** La base de 1025 filas contiene solo `r sum(!duplicated(read.csv(ruta)))` pacientes distintos (cada uno copiado 3 o 4 veces). `r if (QUITAR_DUPLICADOS) "El análisis principal se hizo con los pacientes únicos" else "Este documento se tejió CON las copias; los resultados de tendencia, DBSCAN y GMM deben leerse con cautela"`. Además, la codificación de la versión Kaggle está invertida respecto a la documentación habitual (`target = 0` es enfermo); con la codificación corregida, los enfermos son mayores, alcanzan menor frecuencia cardíaca máxima, tienen más depresión del ST y son en su mayoría asintomáticos, lo cual es clínicamente coherente.
-2. **Reducción de dimensión.** Las 5 variables numéricas están poco correlacionadas: KMO = `r round(KMO(cor_heart)$MSA, 2)` (adecuación "mediocre") aunque Bartlett rechaza la esfericidad (χ² = `r round(bart$chisq, 1)`, p < 0.001). Con q = `r q` componentes se retiene el `r f1(cum[q])` % de la varianza (Kaiser sugiere `r q_kaiser`) y las distancias entre pacientes se conservan bien. PC1 contrapone edad, presión y `oldpeak` contra la frecuencia cardíaca máxima (`thalach`): es un eje de "deterioro cardiovascular" y es la componente más asociada al diagnóstico. Al incluir las categóricas con dummies la dimensión sube a `r ncol(X_all)` columnas y se necesitan `r which(eig_all$cumulative.variance.percent >= 70)[1]` componentes para llegar al 70 %.
-3. **Tendencia de agrupamiento.** El Hopkins vale `r round(hop$hopkins_stat, 2)`. `r if (QUITAR_DUPLICADOS) "Es un valor alto: los datos no se distribuyen de forma uniforme en el espacio de las componentes. Pero Hopkins solo detecta falta de uniformidad (también la produce una nube concentrada en el centro), no grupos separados" else "Este valor está inflado por las copias exactas (todas las distancias al vecino más cercano valen 0) y no debe interpretarse"`. Las siluetas son bajas (la mayor es `r sil_max`): los grupos existen pero son **débiles**, porque los pacientes varían de forma continua más que en conglomerados bien separados.
-4. **Métodos sobre las componentes.** K-means elige k = `r k_final` por silueta: un grupo de pacientes mayores (edad media `r f1(g_may$edad)`, `thalach` `r f1(g_may$thalach)`, `oldpeak` `r f1(g_may$oldpeak)`) con `r f1(g_may$enf)` % de enfermos, y otro más joven (`r f1(g_jov$edad)` años, `thalach` `r f1(g_jov$thalach)`) con solo `r f1(g_jov$enf)` %. El jerárquico de Ward coincide solo parcialmente (ARI = `r round(adjustedRandIndex(cl_km, cl_hc), 2)`). DBSCAN encuentra `r n_db` grupo(s) con `r ruido` % de ruido y el modelo de mezclas elige `r gmm$modelName` con G = `r gmm$G`. `r if (QUITAR_DUPLICADOS) "Ambos confirman que no hay regiones densas separadas; con las copias, en cambio, DBSCAN daba 8 grupos y GMM 7, casi todos formados por un mismo paciente repetido." else "La fragmentación en muchos grupos pequeños se debe a las copias: con pacientes únicos DBSCAN da un solo grupo y GMM 2 componentes."`
-5. **Variables mixtas.** PAM con distancia de Gower, que usa también las categóricas (tipo de dolor, angina por ejercicio, `thal`, `ca`, `slope`), separa un grupo con `r enf_pam[2]` % de enfermos de otro con `r enf_pam[1]` %, y es la partición que más se parece al diagnóstico (ARI = `r ari_pam` frente a `r ari_km` de K-means). La información que distingue a sanos de enfermos está sobre todo en las variables categóricas, que el PCA numérico deja fuera.
-6. **Visualización no lineal.** Medida con la silueta del diagnóstico, la separación en 2D es: `r paste0(names(sort(sil_emb, TRUE)), " (", sort(sil_emb, TRUE), ")", collapse = ", ")`. `r if (names(which.max(sil_emb)) == "PCA (mixtas)") "Los métodos no lineales no aportan una separación mejor que la proyección lineal" else "El método no lineal separa algo mejor que el PCA, pero sus distancias globales no son interpretables"`; las vistas 3D muestran que las fronteras aparentes en 2D se desdibujan al girar la nube.
-7. **Mejor método.** Por silueta (validación interna) gana **`r mejor_sil`**; por concordancia con el diagnóstico (validación externa) gana **`r mejor_ari`**. Si el objetivo es encontrar perfiles clínicamente interpretables, PAM + Gower es la opción recomendada porque usa todas las variables en su escala natural.
+datos_tsne_num_final <- data.frame(
+  Rtsne1 = res_tsne_num_final$Y[, 1],
+  Rtsne2 = res_tsne_num_final$Y[, 2],
+  target = df_num$target
+)
 
-```{r tabla_duplicados, echo = FALSE, results = "asis"}
-if (QUITAR_DUPLICADOS) {
-  cat("**Efecto de los duplicados.** Resultados del mismo documento tejido con `quitar_duplicados: false` (1025 filas), para comparar:\n\n")
-  cat("| Resultado | Filas únicas (302) | Con copias (1025) |\n|---|---|---|\n")
-  cat("| Bartlett χ² |", round(bart$chisq, 1), "| 551.3 |\n")
-  cat("| Hopkins |", round(hop$hopkins_stat, 2), "| 1.00 (artefacto) |\n")
-  cat("| DBSCAN |", n_db, "grupo(s),", ruido, "% ruido | 8 grupos, 8.2 % ruido |\n")
-  cat("| Mezclas gaussianas |", gmm$modelName, ", G =", gmm$G, "| EEV, G = 7 |\n")
-  cat("| ARI PAM + Gower |", ari_pam, "| 0.415 |\n\n")
-  cat("Los métodos basados en centroides (K-means, PAM) casi no cambian, pero las pruebas y los métodos sensibles a la densidad (Bartlett, Hopkins, DBSCAN, GMM) sí: con copias, puntos idénticos aparentan grupos densos que no existen.\n")
-}
+ggplot(datos_tsne_num_final, aes(x = Rtsne1, y = Rtsne2, color = target)) +
+  geom_point(size = 2, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  theme_bw() +
+  labs(
+    title = "t-SNE (numéricas): Modelo final",
+    subtitle = paste0("perplexity = ", PERP_NUM_FINAL, " | eta = ", ETA_NUM_FINAL),
+    color = "Diagnóstico"
+  )
 ```
+
+> **Conclusión 6.1 (para completar):**
+>
+> * *Efecto observado al variar `perplexity` y `eta` en variables numéricas:* ...
+> * *Justificación de la combinación final elegida y grado de separación entre `Sano` y `Enfermo`:* ...
+
+### 6.2 t-SNE con todas las variables: numéricas y categóricas
+
+Se aplica la misma secuencia sobre `X_mix` (variables numéricas escaladas + variables *dummy* estandarizadas de las categóricas, sin `target`).
+
+```{r tsne_mix_base}
+set.seed(123)
+res_tsne_mix <- Rtsne::Rtsne(X_mix, check_duplicates = FALSE)
+
+datos_tsne_mix <- data.frame(
+  Rtsne1 = res_tsne_mix$Y[, 1],
+  Rtsne2 = res_tsne_mix$Y[, 2],
+  target = df_mix$target
+)
+
+ggplot(datos_tsne_mix, aes(x = Rtsne1, y = Rtsne2)) +
+  geom_point(size = 1.6, color = "darkred", alpha = 0.8) +
+  labs(title = "Heart Disease (mixtas): Rtsne base (sin etiquetas)")
+
+ggplot(datos_tsne_mix, aes(x = Rtsne1, y = Rtsne2, color = target)) +
+  geom_point(size = 1.8, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  labs(title = "Heart Disease (mixtas): Rtsne base por diagnóstico", color = "Diagnóstico")
+
+ggscatter(datos_tsne_mix, x = "Rtsne1", y = "Rtsne2",
+          color = "target", palette = c("#2E86AB", "#CC0033"),
+          size = 1.8, alpha = 0.75,
+          ellipse = TRUE, ellipse.type = "norm") +
+  labs(title = "Rtsne base (mixtas) con elipses", color = "Diagnóstico")
+
+datos_tsne_mix %>%
+  pivot_longer(-target, names_to = "Dimension", values_to = "Valor") %>%
+  ggplot(aes(x = target, y = Valor, fill = target)) +
+  geom_boxplot(alpha = 0.8, show.legend = FALSE) +
+  facet_wrap(~Dimension, scales = "free_y") +
+  scale_fill_manual(values = colores_target) +
+  labs(title = "Distribución de Rtsne1 y Rtsne2 por diagnóstico (mixtas)", x = NULL)
+```
+
+```{r tsne_mix_3d}
+set.seed(123)
+res_tsne_mix3 <- Rtsne::Rtsne(X_mix, dims = 3, check_duplicates = FALSE)
+
+tsne_mix_df3 <- data.frame(
+  tSNE1 = res_tsne_mix3$Y[, 1],
+  tSNE2 = res_tsne_mix3$Y[, 2],
+  tSNE3 = res_tsne_mix3$Y[, 3],
+  target = df_mix$target
+)
+
+hover_tsne_mix <- paste(
+  "Diagnóstico:", tsne_mix_df3$target,
+  "<br>Dim 1:", round(tsne_mix_df3$tSNE1, 3),
+  "<br>Dim 2:", round(tsne_mix_df3$tSNE2, 3),
+  "<br>Dim 3:", round(tsne_mix_df3$tSNE3, 3)
+)
+
+plot_ly(
+  data = tsne_mix_df3,
+  x = ~tSNE1, y = ~tSNE2, z = ~tSNE3,
+  type = "scatter3d", mode = "markers",
+  marker = list(size = 4, opacity = 0.8),
+  text = hover_tsne_mix, hoverinfo = "text",
+  color = ~target, colors = c("#2E86AB", "#CC0033")
+) %>%
+  plotly::layout(
+    title = "t-SNE 3D (todas las variables)",
+    scene = list(xaxis = list(title = "t-SNE Dimension 1"),
+                 yaxis = list(title = "t-SNE Dimension 2"),
+                 zaxis = list(title = "t-SNE Dimension 3"))
+  )
+```
+
+```{r tsne_mix_perp}
+set.seed(123)
+tsne_mix_perp_res <- lapply(seq_len(nrow(perp_grid)), function(i) {
+  Rtsne::Rtsne(
+    X = X_mix,
+    max_iter = 500,
+    perplexity = perp_grid$perplexity[i],
+    check_duplicates = FALSE,
+    pca = FALSE
+  )
+})
+
+d_tsne_mix_p <- rbindlist(lapply(seq_len(nrow(perp_grid)), function(i) {
+  data.table(
+    x = tsne_mix_perp_res[[i]]$Y[, 1],
+    y = tsne_mix_perp_res[[i]]$Y[, 2],
+    perplexity = perp_grid$perplexity[i],
+    group = df_mix$target
+  )
+}))
+
+ggplot(d_tsne_mix_p) +
+  geom_scattermore(aes(x = x, y = y, colour = group), pointsize = 2.5) +
+  scale_color_manual(values = colores_target) +
+  facet_wrap(~perplexity, labeller = label_both, scales = "free") +
+  theme_minimal() +
+  labs(title = "t-SNE (mixtas): exploración de perplexity", colour = "Diagnóstico", x = NULL, y = NULL)
+```
+
+```{r tsne_mix_grid, fig.height = 8}
+set.seed(123)
+Rtsne_params_mix <- expand.grid(perplexity = c(10, 15, 20, 30), eta = c(10, 50, 100, 200))
+
+Rtsne_res_mix <- lapply(seq_len(nrow(Rtsne_params_mix)), function(i) {
+  Rtsne::Rtsne(
+    X = X_mix,
+    max_iter = 500,
+    perplexity = Rtsne_params_mix$perplexity[i],
+    eta = Rtsne_params_mix$eta[i],
+    check_duplicates = FALSE,
+    pca = FALSE
+  )
+})
+
+d_tsne_mix_grid <- rbindlist(lapply(seq_len(nrow(Rtsne_params_mix)), function(i) {
+  data.table(
+    x = Rtsne_res_mix[[i]]$Y[, 1],
+    y = Rtsne_res_mix[[i]]$Y[, 2],
+    perplexity = Rtsne_params_mix$perplexity[i],
+    eta = Rtsne_params_mix$eta[i],
+    group = df_mix$target
+  )
+}))
+
+ggplot(d_tsne_mix_grid) +
+  geom_scattermore(aes(x = x, y = y, colour = group), pointsize = 2.5) +
+  scale_color_manual(values = colores_target) +
+  facet_wrap(eta ~ perplexity, labeller = label_both, scales = "free", ncol = 4) +
+  theme_bw() +
+  labs(title = "t-SNE (mixtas): grilla perplexity x eta", colour = "Diagnóstico", x = NULL, y = NULL)
+```
+
+```{r tsne_mix_final}
+# Hiperparámetros elegidos a partir de la grilla (ajustar si se requiere)
+PERP_MIX_FINAL <- 30
+ETA_MIX_FINAL  <- 200
+
+set.seed(123)
+res_tsne_mix_final <- Rtsne::Rtsne(
+  X = X_mix,
+  max_iter = 500,
+  perplexity = PERP_MIX_FINAL,
+  eta = ETA_MIX_FINAL,
+  check_duplicates = FALSE,
+  pca = FALSE
+)
+
+datos_tsne_mix_final <- data.frame(
+  Rtsne1 = res_tsne_mix_final$Y[, 1],
+  Rtsne2 = res_tsne_mix_final$Y[, 2],
+  target = df_mix$target
+)
+
+ggplot(datos_tsne_mix_final, aes(x = Rtsne1, y = Rtsne2, color = target)) +
+  geom_point(size = 2, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  theme_bw() +
+  labs(
+    title = "t-SNE (mixtas): Modelo final",
+    subtitle = paste0("perplexity = ", PERP_MIX_FINAL, " | eta = ", ETA_MIX_FINAL),
+    color = "Diagnóstico"
+  )
+```
+
+> **Conclusión 6.2 (para completar):**
+>
+> * *Qué mejora o cambia al incorporar las variables categóricas en t-SNE:* ...
+> * *Comparación entre t-SNE numérico y t-SNE mixto respecto a PCA:* ...
+
+---
+
+## 7. UMAP (`uwot` + `embed`)
+
+**Marco teórico (UMAP.pdf).** Propuesto por McInnes et al. (2018), **UMAP** (*Uniform Manifold Approximation and Projection*) construye en alta dimensión un **complejo simplicial difuso** (grafo ponderado donde la conectividad local se calibra según la distancia al $n$-ésimo vecino más cercano, garantizando que cada punto se conecte al menos con su vecino más próximo) y luego optimiza un grafo equivalente de baja dimensión.
+
+Frente a t-SNE, UMAP es considerablemente más rápido, escala mejor y tiende a **preservar mejor la estructura global** (posiciones relativas entre clústeres) en equilibrio con la estructura local. Sus dos hiperparámetros clave son:
+
+* **`n_neighbors`:** controla el equilibrio entre estructura local y global (valores bajos priorizan detalles locales; valores altos capturan la estructura global).
+* **`min_dist`:** distancia mínima entre puntos proyectados (valores bajos generan grupos compactos; valores más altos dispersan los puntos conservando la topología general).
+
+**Cuidados ("Cómo (mal)leer UMAP"):** al igual que en t-SNE, el tamaño de los clústeres y las distancias exactas entre ellos no deben interpretarse como métricas originales, valores muy bajos de `n_neighbors` pueden formar agrupaciones espurias a partir de ruido aleatorio, el proceso es estocástico (aunque más estable entre ejecuciones que t-SNE) y sus ejes tampoco tienen interpretación directa mediante cargas como en PCA.
+
+### 7.1 UMAP con variables numéricas (`WDBC2026_3.R`)
+
+```{r umap_num_base}
+set.seed(123)
+res_umap_num <- uwot::umap(X_num)
+
+datos_umap_num <- data.frame(
+  UMAP1 = res_umap_num[, 1],
+  UMAP2 = res_umap_num[, 2],
+  target = df_num$target
+)
+
+ggplot(datos_umap_num, aes(x = UMAP1, y = UMAP2)) +
+  geom_point(size = 1.6, alpha = 0.8) +
+  labs(title = "Heart Disease (numéricas): UMAP base (sin etiquetas)")
+
+ggplot(datos_umap_num, aes(x = UMAP1, y = UMAP2, color = target)) +
+  geom_point(size = 1.8, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  labs(title = "Heart Disease (numéricas): UMAP base por diagnóstico", color = "Diagnóstico")
+
+ggscatter(datos_umap_num, x = "UMAP1", y = "UMAP2",
+          color = "target", palette = c("#2E86AB", "#CC0033"),
+          size = 1.8, alpha = 0.75,
+          ellipse = TRUE, ellipse.type = "norm") +
+  labs(title = "UMAP base (numéricas) con elipses", color = "Diagnóstico")
+```
+
+```{r umap_num_embed}
+set.seed(123)
+umap_rec_num <- recipe(~ ., data = df_num) %>%
+  update_role(target, new_role = "id") %>%
+  step_normalize(all_predictors()) %>%
+  step_umap(all_predictors())
+
+umap_res_num <- prep(umap_rec_num)
+datos_umap_embed <- bake(umap_res_num, new_data = NULL)
+
+ggscatter(datos_umap_embed, x = "UMAP1", y = "UMAP2",
+          color = "target", palette = c("#2E86AB", "#CC0033"),
+          size = 1.8, alpha = 0.75,
+          ellipse = TRUE, ellipse.type = "norm") +
+  labs(title = "UMAP con recipes + embed::step_umap (numéricas)", color = "Diagnóstico")
+```
+
+```{r umap_num_3d}
+set.seed(123)
+res_umap_num3 <- uwot::umap(X_num, n_components = 3)
+
+umap_num_df3 <- data.frame(
+  UMAP1 = res_umap_num3[, 1],
+  UMAP2 = res_umap_num3[, 2],
+  UMAP3 = res_umap_num3[, 3],
+  target = df_num$target
+)
+
+hover_umap_num <- paste(
+  "Diagnóstico:", umap_num_df3$target,
+  "<br>Dim 1:", round(umap_num_df3$UMAP1, 3),
+  "<br>Dim 2:", round(umap_num_df3$UMAP2, 3),
+  "<br>Dim 3:", round(umap_num_df3$UMAP3, 3)
+)
+
+plot_ly(
+  data = umap_num_df3,
+  x = ~UMAP1, y = ~UMAP2, z = ~UMAP3,
+  type = "scatter3d", mode = "markers",
+  marker = list(size = 4, opacity = 0.8),
+  text = hover_umap_num, hoverinfo = "text",
+  color = ~target, colors = c("#2E86AB", "#CC0033")
+) %>%
+  plotly::layout(
+    title = "UMAP 3D (variables numéricas)",
+    scene = list(xaxis = list(title = "UMAP Dimension 1"),
+                 yaxis = list(title = "UMAP Dimension 2"),
+                 zaxis = list(title = "UMAP Dimension 3"))
+  )
+```
+
+```{r umap_num_grid, fig.height = 8}
+set.seed(123)
+umap_params <- expand.grid(n_neighbors = c(10, 20, 50, 100),
+                           min_dist    = c(0.05, 0.25, 0.5, 0.75))
+
+umaps_num <- lapply(seq_len(nrow(umap_params)), function(i) {
+  uwot::umap(
+    X = X_num,
+    n_neighbors = umap_params$n_neighbors[i],
+    min_dist    = umap_params$min_dist[i]
+  )
+})
+
+d_umap_num_grid <- rbindlist(lapply(seq_len(nrow(umap_params)), function(i) {
+  data.table(
+    x = umaps_num[[i]][, 1],
+    y = umaps_num[[i]][, 2],
+    n_neighbors = umap_params$n_neighbors[i],
+    min_dist = umap_params$min_dist[i],
+    group = df_num$target
+  )
+}))
+
+ggplot(d_umap_num_grid) +
+  geom_scattermore(aes(x = x, y = y, colour = group), pointsize = 2.5) +
+  scale_color_manual(values = colores_target) +
+  facet_wrap(min_dist ~ n_neighbors, labeller = label_both, scales = "free", ncol = 4) +
+  theme_bw() +
+  labs(title = "UMAP (numéricas): exploración n_neighbors x min_dist", colour = "Diagnóstico", x = NULL, y = NULL)
+```
+
+```{r umap_num_final}
+# Hiperparámetros elegidos a partir de la grilla (ajustar si se requiere)
+NN_NUM_FINAL <- 30
+MD_NUM_FINAL <- 0.25
+
+set.seed(123)
+res_umap_num_final <- uwot::umap(
+  X = X_num,
+  n_neighbors = NN_NUM_FINAL,
+  min_dist = MD_NUM_FINAL
+)
+
+datos_umap_num_final <- data.frame(
+  UMAP1 = res_umap_num_final[, 1],
+  UMAP2 = res_umap_num_final[, 2],
+  target = df_num$target
+)
+
+ggplot(datos_umap_num_final, aes(x = UMAP1, y = UMAP2, color = target)) +
+  geom_point(size = 2, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  theme_bw() +
+  labs(
+    title = "UMAP (numéricas): Modelo final",
+    subtitle = paste0("n_neighbors = ", NN_NUM_FINAL, " | min_dist = ", MD_NUM_FINAL),
+    color = "Diagnóstico"
+  )
+```
+
+> **Conclusión 7.1 (para completar):**
+>
+> * *Efecto de `n_neighbors` y `min_dist` sobre la proyección numérica:* ...
+> * *Elección final y comparación contra PCA y t-SNE numéricos:* ...
+
+### 7.2 UMAP con todas las variables: numéricas y categóricas
+
+```{r umap_mix_base}
+set.seed(123)
+res_umap_mix <- uwot::umap(X_mix)
+
+datos_umap_mix <- data.frame(
+  UMAP1 = res_umap_mix[, 1],
+  UMAP2 = res_umap_mix[, 2],
+  target = df_mix$target
+)
+
+ggplot(datos_umap_mix, aes(x = UMAP1, y = UMAP2)) +
+  geom_point(size = 1.6, alpha = 0.8) +
+  labs(title = "Heart Disease (mixtas): UMAP base (sin etiquetas)")
+
+ggplot(datos_umap_mix, aes(x = UMAP1, y = UMAP2, color = target)) +
+  geom_point(size = 1.8, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  labs(title = "Heart Disease (mixtas): UMAP base por diagnóstico", color = "Diagnóstico")
+
+ggscatter(datos_umap_mix, x = "UMAP1", y = "UMAP2",
+          color = "target", palette = c("#2E86AB", "#CC0033"),
+          size = 1.8, alpha = 0.75,
+          ellipse = TRUE, ellipse.type = "norm") +
+  labs(title = "UMAP base (mixtas) con elipses", color = "Diagnóstico")
+```
+
+```{r umap_mix_3d}
+set.seed(123)
+res_umap_mix3 <- uwot::umap(X_mix, n_components = 3)
+
+umap_mix_df3 <- data.frame(
+  UMAP1 = res_umap_mix3[, 1],
+  UMAP2 = res_umap_mix3[, 2],
+  UMAP3 = res_umap_mix3[, 3],
+  target = df_mix$target
+)
+
+hover_umap_mix <- paste(
+  "Diagnóstico:", umap_mix_df3$target,
+  "<br>Dim 1:", round(umap_mix_df3$UMAP1, 3),
+  "<br>Dim 2:", round(umap_mix_df3$UMAP2, 3),
+  "<br>Dim 3:", round(umap_mix_df3$UMAP3, 3)
+)
+
+plot_ly(
+  data = umap_mix_df3,
+  x = ~UMAP1, y = ~UMAP2, z = ~UMAP3,
+  type = "scatter3d", mode = "markers",
+  marker = list(size = 4, opacity = 0.8),
+  text = hover_umap_mix, hoverinfo = "text",
+  color = ~target, colors = c("#2E86AB", "#CC0033")
+) %>%
+  plotly::layout(
+    title = "UMAP 3D (todas las variables)",
+    scene = list(xaxis = list(title = "UMAP Dimension 1"),
+                 yaxis = list(title = "UMAP Dimension 2"),
+                 zaxis = list(title = "UMAP Dimension 3"))
+  )
+```
+
+```{r umap_mix_grid, fig.height = 8}
+set.seed(123)
+umaps_mix <- lapply(seq_len(nrow(umap_params)), function(i) {
+  uwot::umap(
+    X = X_mix,
+    n_neighbors = umap_params$n_neighbors[i],
+    min_dist    = umap_params$min_dist[i]
+  )
+})
+
+d_umap_mix_grid <- rbindlist(lapply(seq_len(nrow(umap_params)), function(i) {
+  data.table(
+    x = umaps_mix[[i]][, 1],
+    y = umaps_mix[[i]][, 2],
+    n_neighbors = umap_params$n_neighbors[i],
+    min_dist = umap_params$min_dist[i],
+    group = df_mix$target
+  )
+}))
+
+ggplot(d_umap_mix_grid) +
+  geom_scattermore(aes(x = x, y = y, colour = group), pointsize = 2.5) +
+  scale_color_manual(values = colores_target) +
+  facet_wrap(min_dist ~ n_neighbors, labeller = label_both, scales = "free", ncol = 4) +
+  theme_bw() +
+  labs(title = "UMAP (mixtas): exploración n_neighbors x min_dist", colour = "Diagnóstico", x = NULL, y = NULL)
+```
+
+```{r umap_mix_final}
+# Hiperparámetros elegidos a partir de la grilla (ajustar si se requiere)
+NN_MIX_FINAL <- 30
+MD_MIX_FINAL <- 0.25
+
+set.seed(123)
+res_umap_mix_final <- uwot::umap(
+  X = X_mix,
+  n_neighbors = NN_MIX_FINAL,
+  min_dist = MD_MIX_FINAL
+)
+
+datos_umap_mix_final <- data.frame(
+  UMAP1 = res_umap_mix_final[, 1],
+  UMAP2 = res_umap_mix_final[, 2],
+  target = df_mix$target
+)
+
+ggplot(datos_umap_mix_final, aes(x = UMAP1, y = UMAP2, color = target)) +
+  geom_point(size = 2, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  theme_bw() +
+  labs(
+    title = "UMAP (mixtas): Modelo final",
+    subtitle = paste0("n_neighbors = ", NN_MIX_FINAL, " | min_dist = ", MD_MIX_FINAL),
+    color = "Diagnóstico"
+  )
+```
+
+> **Conclusión 7.2 (para completar):**
+>
+> * *Qué aporta incluir todas las variables en UMAP frente a solo numéricas:* ...
+> * *Estabilidad y claridad de grupos frente a t-SNE mixto:* ...
+
+---
+
+## 8. Comparación global y síntesis de conclusiones
+
+### 8.1 Panel comparativo (Numéricas vs Todas las variables)
+
+```{r comparacion_panel, fig.width = 12, fig.height = 8}
+g_pca_num <- ggplot(pca_scores, aes(PC1, PC2, color = target)) +
+  geom_point(size = 1.6, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  theme_bw() +
+  labs(title = "PCA (numéricas)", color = "Diagnóstico")
+
+g_tsne_num <- ggplot(datos_tsne_num_final, aes(Rtsne1, Rtsne2, color = target)) +
+  geom_point(size = 1.6, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  theme_bw() +
+  labs(title = paste0("t-SNE num (perp=", PERP_NUM_FINAL, ", eta=", ETA_NUM_FINAL, ")"),
+       color = "Diagnóstico")
+
+g_umap_num <- ggplot(datos_umap_num_final, aes(UMAP1, UMAP2, color = target)) +
+  geom_point(size = 1.6, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  theme_bw() +
+  labs(title = paste0("UMAP num (nn=", NN_NUM_FINAL, ", md=", MD_NUM_FINAL, ")"),
+       color = "Diagnóstico")
+
+g_famd_mix <- ggplot(famd_df, aes(Dim.1, Dim.2, color = target)) +
+  geom_point(size = 1.6, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  theme_bw() +
+  labs(title = "FAMD (mixtas)", color = "Diagnóstico")
+
+g_tsne_mix <- ggplot(datos_tsne_mix_final, aes(Rtsne1, Rtsne2, color = target)) +
+  geom_point(size = 1.6, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  theme_bw() +
+  labs(title = paste0("t-SNE mix (perp=", PERP_MIX_FINAL, ", eta=", ETA_MIX_FINAL, ")"),
+       color = "Diagnóstico")
+
+g_umap_mix <- ggplot(datos_umap_mix_final, aes(UMAP1, UMAP2, color = target)) +
+  geom_point(size = 1.6, alpha = 0.85) +
+  scale_color_manual(values = colores_target) +
+  theme_bw() +
+  labs(title = paste0("UMAP mix (nn=", NN_MIX_FINAL, ", md=", MD_MIX_FINAL, ")"),
+       color = "Diagnóstico")
+
+(g_pca_num | g_tsne_num | g_umap_num) /
+  (g_famd_mix | g_tsne_mix | g_umap_mix) +
+  plot_layout(guides = "collect") &
+  theme(legend.position = "bottom")
+```
+
+### 8.2 Resumen de configuraciones y comparación metodológica
+
+```{r comparacion_tabla}
+tibble(
+  Algoritmo = c("PCA (numéricas)", "PCAmix / FAMD (mixtas)",
+                "t-SNE (numéricas)", "t-SNE (mixtas)",
+                "UMAP (numéricas)", "UMAP (mixtas)"),
+  Observaciones = nrow(df_mix),
+  Variables_entrada = c(ncol(X_num), ncol(df_mix) - 1L,
+                        ncol(X_num), ncol(X_mix),
+                        ncol(X_num), ncol(X_mix)),
+  Parametros_clave = c(
+    paste0("q_kaiser=", q_kaiser, ", q_70%=", q_70),
+    paste0("Dim1+Dim2=", round(eig_famd[2, "cumulative.variance.percent"], 1), "%"),
+    paste0("perplexity=", PERP_NUM_FINAL, ", eta=", ETA_NUM_FINAL),
+    paste0("perplexity=", PERP_MIX_FINAL, ", eta=", ETA_MIX_FINAL),
+    paste0("n_neighbors=", NN_NUM_FINAL, ", min_dist=", MD_NUM_FINAL),
+    paste0("n_neighbors=", NN_MIX_FINAL, ", min_dist=", MD_MIX_FINAL)
+  )
+)
+```
+
+| Método | Tipo de proyección | Qué preserva | Interpretabilidad de ejes | Hiperparámetros clave | Determinismo |
+|---|---|---|---|---|---|
+| **PCA / FAMD** | Lineal | Varianza global y distancias euclidianas (en $p$ dim.) | Alta (cargas, contribuciones y biplots) | Número de componentes $q$ (Kaiser, scree, % varianza) | Determinista |
+| **t-SNE** | No lineal | Vecindarios locales (divergencia KL con cola t) | Baja (caja negra; tamaños y distancias entre grupos no son métricas) | `perplexity`, `eta`, `max_iter` | Estocástico (requiere semilla) |
+| **UMAP** | No lineal | Equilibrio entre estructura local y global (complejo simplicial difuso) | Baja (ejes sin cargas; mejor posición relativa global que t-SNE) | `n_neighbors`, `min_dist` | Estocástico (más estable que t-SNE) |
+
+> **Conclusión general del proyecto (para completar):**
+>
+> * *1. ¿Qué aportó pasar de solo variables numéricas a todas las variables (numéricas + categóricas)?* ...
+> * *2. ¿Cuál de los tres métodos (PCA/FAMD, t-SNE, UMAP) mostró la mejor separación clínica entre pacientes `Sano` y `Enfermo` y por qué?* ...
+> * *3. ¿Qué método elegirían para explicar resultados médicos (interpretabilidad) frente a uno para explorar estructura no lineal y visualización?* ...
